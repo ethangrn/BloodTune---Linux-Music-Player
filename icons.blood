@@ -24,6 +24,11 @@ pub enum Icon {
     Plus
     Playlists
     Sliders
+    Compass
+    ToTop
+    ToEnd
+    Close
+    Grip
 }
 
 struct Pen { u: f32, ink: ui.Color }
@@ -172,6 +177,33 @@ fn paint(mut c: ui.canvas.Ctx, p: Pen, icon: Icon) {
             block(mut c, p, 3.5, 13.0, 5.0, 3.5)
             block(mut c, p, 9.5, 6.5, 5.0, 3.5)
             block(mut c, p, 15.5, 11.0, 5.0, 3.5)
+        }
+        .ToTop => {
+            stroke(mut c, p, 5.0, 4.5, 19.0, 4.5)
+            stroke(mut c, p, 12.0, 9.0, 12.0, 20.0)
+            stroke(mut c, p, 12.0, 9.0, 7.0, 14.0)
+            stroke(mut c, p, 12.0, 9.0, 17.0, 14.0)
+        }
+        .ToEnd => {
+            stroke(mut c, p, 5.0, 19.5, 19.0, 19.5)
+            stroke(mut c, p, 12.0, 4.0, 12.0, 15.0)
+            stroke(mut c, p, 12.0, 15.0, 7.0, 10.0)
+            stroke(mut c, p, 12.0, 15.0, 17.0, 10.0)
+        }
+        .Close => {
+            stroke(mut c, p, 6.0, 6.0, 18.0, 18.0)
+            stroke(mut c, p, 18.0, 6.0, 6.0, 18.0)
+        }
+        .Grip => {
+            stroke(mut c, p, 4.0, 7.0, 20.0, 7.0)
+            stroke(mut c, p, 4.0, 12.0, 20.0, 12.0)
+            stroke(mut c, p, 4.0, 17.0, 20.0, 17.0)
+        }
+        .Compass => {
+            circle(mut c, p, 12.0, 12.0, 9.0)
+            wedge(mut c, p, 16.5, 7.5, 13.6, 13.6, 10.4, 10.4)
+            stroke(mut c, p, 7.8, 16.2, 10.4, 10.4)
+            stroke(mut c, p, 7.8, 16.2, 13.6, 13.6)
         }
         .Back => {
             stroke(mut c, p, 5.0, 12.0, 19.0, 12.0)

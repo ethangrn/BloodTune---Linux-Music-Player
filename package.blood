@@ -7,4 +7,8 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
         Dep { name: "motion", source: .Blood },
     ]
+    ffi: .Some { value: Ffi {
+        symbols: ["bloodtune_move"]
+        linux: Link { c_sources: ["window.c"], c_flags: ["-std=c23"], libs: ["wayland-client"] }
+    } }
 }

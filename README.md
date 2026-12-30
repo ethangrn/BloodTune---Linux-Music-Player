@@ -11,7 +11,11 @@ update on their side can break it.
 
 ## Features
 
-- Player, queue, search with suggestions, playlists, artist pages, Discover
+- Player, queue, search with suggestions, playlists, artist pages
+- Your top songs on the Search tab: from Apple Music Replay or Spotify, or else counted by BloodTune as you listen
+- Queue editing: drag songs up and down, take them out, and add any song to the top or the end
+- Discover: your stations, plus artists and songs you might like
+- Drag the window by any empty part of it; it turns to glass under the pointer
 - Time-synced lyrics and moving covers (Apple Music)
 - Auto blend: the next song's preview fades in over the end of this one (Apple Music)
 - Five-band equalizer with 16 profiles, through PipeWire
@@ -45,8 +49,8 @@ again after moving it.
 
 Create an app at <https://developer.spotify.com/dashboard>, add the redirect
 address `http://127.0.0.1:8788/callback`, and paste its client ID into
-BloodTune's sign-in screen. Lyrics, moving covers, autoplay and Auto blend are
-not available with Spotify.
+BloodTune's sign-in screen. Lyrics, moving covers, stations, autoplay and Auto
+blend are not available with Spotify.
 
 ## Status
 

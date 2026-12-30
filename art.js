@@ -105,7 +105,79 @@
     return [list[first], ...rest]
   }
 
-  window.__btOrder = { base, keep, shuffled }
+  // The list the app shows is the queue, and may be edited while a song plays.
+  // `now` says what is playing (null for nothing) and `is` whether a song is it.
+  // The player's own queue can't be edited, so an edit marks the queue as changed
+  // and each service's script leads the player through it from there.
+  const makeQueue = (state, now, is) => {
+    const queue = { changed: false, last: -1 }
+    // Where the current song is, or -1. A song can be in the list twice, so the
+    // place it was last seen at, and those after it, are tried first.
+    queue.at = () => {
+      if (!now()) return Math.min(queue.last, state.results.length - 1)
+      const list = state.results
+      const from = Math.max(0, queue.last)
+      for (let n = 0; n < list.length; n++) {
+        const i = (from + n) % list.length
+        if (is(list[i])) return (queue.last = i)
+      }
+      return (queue.last = -1)
+    }
+    queue.next = () => state.results[queue.at() + 1]
+    queue.fresh = (at) => Object.assign(queue, { changed: false, last: at })
+    const become = (list) => {
+      const playing = state.results[queue.at()]
+      const was = state.results
+      const original = base(was)
+      state.results = list
+      // Turning shuffle off has to bring back the edited list, not the old one.
+      if (original !== was) keep(original.filter((s) => list.includes(s)).concat(list.filter((s) => !original.includes(s))), list)
+      queue.last = playing ? list.indexOf(playing) : -1
+      queue.changed = true
+    }
+    queue.move = (from, to) => {
+      const list = [...state.results]
+      if (!list[from] || !list[to]) return
+      list.splice(to, 0, ...list.splice(from, 1))
+      become(list)
+    }
+    queue.remove = (index) => {
+      if (state.results[index] && index !== queue.at()) become(state.results.filter((_, i) => i !== index))
+    }
+    // Next, or last. A song already waiting is moved rather than doubled.
+    queue.add = (song, first) => {
+      const at = queue.at()
+      const list = state.results.filter((s, i) => i <= at || s.id !== song.id)
+      list.splice(first ? at + 1 : list.length, 0, { ...song })
+      become(list)
+    }
+    queue.clear = () => become(state.results.slice(0, queue.at() + 1))
+    return queue
+  }
+
+  // The commands that edit the queue, the same for both services.
+  const queueCommands = (state, queue) => {
+    const say = (text) => {
+      state.error = text
+      setTimeout(() => { if (state.error === text) state.error = "" }, 2500)
+    }
+    const add = (id, first) => {
+      const song = [state.found, state.listing, state.favorites, state.charts, state.likeSongs, state.results]
+        .flat().find((s) => s.id === id)
+      if (!song) return
+      queue.add(song, first)
+      say(first ? "Playing next" : "Added to the end of the queue")
+    }
+    return {
+      queueNext: (id) => add(id, true),
+      queueLast: (id) => add(id, false),
+      remove: (index) => queue.remove(Number(index)),
+      move: (places) => queue.move(...places.split(",").map(Number)),
+      clear: () => queue.clear(),
+    }
+  }
+
+  window.__btOrder = { base, keep, shuffled, makeQueue, queueCommands }
   // A health check asks the service for things without playing, saving or
   // changing anything, and says which of them still work.
   const health = { results: [], running: false }
@@ -139,6 +211,40 @@
     return hash.toString(16)
   }
   window.__btHealth = { health, runChecks, need, fingerprint }
+
+  // Plays counted by BloodTune itself, for when the service can't say what was
+  // played most. A play is 30 seconds of a song, or half of a shorter one. Kept
+  // in the page's own storage, so signing out clears them.
+  const plays = { list: null, id: "", heard: 0, counted: false, at: 0, position: 0 }
+  const played = () => {
+    if (!plays.list) {
+      try { plays.list = JSON.parse(localStorage.getItem("bloodtune-plays")) } catch { /* starts afresh */ }
+      if (!Array.isArray(plays.list)) plays.list = []
+    }
+    return plays.list
+  }
+  const hear = (song, playing, position) => {
+    const now = Date.now()
+    // Steps are half a second apart; a long gap was not listening.
+    const step = playing && now - plays.at < 5000 ? (now - plays.at) / 1000 : 0
+    plays.at = now
+    // The same song again from the top is another play.
+    if (song.id !== plays.id || (plays.counted && position < 3 && plays.position > 10))
+      Object.assign(plays, { id: song.id, heard: 0, counted: false })
+    else plays.heard += step
+    plays.position = position
+    if (plays.counted || !song.id || plays.heard < Math.min(30, (song.seconds || 60) / 2)) return
+    plays.counted = true
+    const list = played()
+    const known = list.find((s) => s.id === song.id)
+    if (known) Object.assign(known, song, { art: song.art || known.art, plays: known.plays + 1, last: now })
+    else list.push({ ...song, plays: 1, last: now })
+    list.sort((a, b) => b.plays - a.plays || b.last - a.last)
+    // Room for new songs: the one unheard the longest among the least played goes.
+    if (list.length > 500) list.pop()
+    try { localStorage.setItem("bloodtune-plays", JSON.stringify(list)) } catch { /* only this session, then */ }
+  }
+  window.__btPlays = { hear, played }
 
   // The app dropped its textures, so everything is due again.
   const forgetArt = () => {

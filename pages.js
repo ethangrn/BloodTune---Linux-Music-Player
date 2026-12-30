@@ -53,9 +53,9 @@
   // ---- monsters, the covers of stations with no artist to show. The app holds
   // the pictures, and hands one over when it is first wanted.
   const MONSTERS = {
-    "chill": "19b3a6", "feel-good": "ffd21f", "energy": "ffb400", "heartbreak": "7a1f56", "feeling-blue": "8ec9f7",
-    "relax": "7ccf5a", "focus": "5a3be0", "love": "ff86b8", "party": "7a2be0", "sleep": "25348f", "workout": "ff8a3c",
-    "motivation": "16b0f0", "your-station": "ff3f74", "discovery-station": "ff8a1f", "vinyl": "2fc46a", "cactus": "ff5a5a",
+    "chill": "07291a", "feel-good": "210a42", "energy": "17181c", "heartbreak": "470a2b", "feeling-blue": "081a45",
+    "relax": "07291a", "focus": "081a45", "love": "470a2b", "party": "210a42", "sleep": "081a45", "workout": "3d060d",
+    "motivation": "3d060d", "your-station": "210a42", "discovery-station": "3d060d", "vinyl": "470a2b", "cactus": "17181c",
   }
   const KNOWN = [
     [/^discovery\b/, "discovery-station"], [/^your station$|['\u2019]s? station$/, "your-station"],

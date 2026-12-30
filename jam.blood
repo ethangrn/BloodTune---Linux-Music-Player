@@ -1,0 +1,156 @@
+/// The jam: while it is on, friends on the same Wi-Fi open its link on a phone,
+/// or paste it into their own Bloodtune, search, and add songs to the queue. The
+/// host answers nothing but those two things.
+namespace bloodtune
+
+const PORT: u16 = 8787
+const LETTERS: str = "abcdefghjkmnpqrstuvwxyz23456789"
+
+pub struct Jam {
+    listeners: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    /// Accepted connections whose request has not arrived yet.
+    waiting: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    code: str = ""
+    link: str = ""
+}
+
+fn lan_address() -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    for ip in std.sys.Net.local_addrs()? {
+        let text = "$ip"
+        if !text.starts_with("127.") { return text }
+    }
+    "127.0.0.1"
+}
+
+pub fn start(mut jam: Jam) needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    stop(mut jam)
+    let code = ""
+    for byte in std.sys.Random.bytes(10)? {
+        let at = byte.to_u64() % LETTERS.len()
+        code.push(LETTERS[at..at + 1])
+    }
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.unspecified(PORT), std.sys.ListenOptions {})?
+    std.sys.Net.set_nonblocking(fd, true) catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        }
+    }
+    jam.listeners.push_linear(move fd)
+    jam.link = "http://${lan_address()?}:$PORT/?k=$code"
+    jam.code = code
+}
+
+fn close_all(mut list: Vec<std.os.Fd>) needs { std.sys.Net } {
+    while !list.is_empty() {
+        let fd = list.pop_linear() catch { _ => return }
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+pub fn stop(mut jam: Jam) needs { std.sys.Net } {
+    close_all(mut jam.listeners)
+    close_all(mut jam.waiting)
+    jam.code = ""
+    jam.link = ""
+}
+
+/// What a guest asked for.
+pub struct Request {
+    /// "page", "state", "search", "add" or "refused".
+    command: str
+    argument: str = ""
+}
+
+/// Reads the request line, and refuses anything without the jam's code.
+pub fn parse(request: str, code: str) -> Request {
+    let refused = Request { command: "refused" }
+    let lines = request.lines()
+    if lines.is_empty() { return refused }
+    let words = lines[0].split(" ")
+    if words.len() < 2 || words[0] != "GET" || code.is_empty() { return refused }
+    let parts = words[1].split("?")
+    if parts.len() != 2 { return refused }
+    let key = ""
+    let command = if parts[0] == "/" { "page" } else { "state" }
+    let argument = ""
+    for pair in parts[1].split("&") {
+        let halves = pair.split("=")
+        if halves.len() != 2 { continue }
+        let value = ""
+        std.enc.push_percent_decode_lossy(mut value, halves[1])
+        if halves[0] == "k" { key = value.clone() }
+        if parts[0] == "/api" && halves[0] == "cmd" && (value == "search" || value == "add") { command = value.clone() }
+        if halves[0] == "arg" { argument = value.clone() }
+    }
+    if key != code { return refused }
+    Request { command, argument }
+}
+
+fn respond(fd: std.os.Fd, status: str, kind: str, body: str) needs { std.sys.Net } {
+    let head = "HTTP/1.1 $status\r\nContent-Type: $kind; charset=utf-8\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n"
+    let out = std.bytes.Bytes.new()
+    out.push_str(head)
+    out.push_str(body)
+    // A guest who has already left loses the reply, and nothing else.
+    std.sys.Net.send(fd, out.view_of()) catch { _ => () }
+}
+
+fn answer(fd: std.os.Fd, request: Request, guest_page: str, mut chrome: Chrome, host: str, page_js: str) needs { std.sys.Net } {
+    if request.command == "refused" {
+        respond(fd, "403 Forbidden", "text/plain", "Ask the host for the jam link.")
+        return
+    }
+    if request.command == "page" {
+        respond(fd, "200 OK", "text/html", guest_page)
+        return
+    }
+    let script = "$page_js;window.__bloodtuneJam(${std.json.encode(request.command)},${std.json.encode(request.argument)})"
+    let json = evaluate(mut chrome, host, script) catch { Down { .. } => "" }
+    if json.is_empty() {
+        respond(fd, "503 Service Unavailable", "text/plain", "The host is not ready.")
+    } else {
+        respond(fd, "200 OK", "application/json", json)
+    }
+}
+
+/// Answers whoever is at the door without ever waiting for them.
+pub fn serve(mut jam: Jam, guest_page: str, mut chrome: Chrome, host: str, page_js: str) needs { std.sys.Net } {
+    if jam.listeners.is_empty() { return }
+    loop {
+        let fd = std.sys.Net.accept_nonblocking(jam.listeners[0]) catch { _ => break }
+        jam.waiting.push_linear(move fd)
+    }
+    let later = Vec.new_linear<std.os.Fd>()
+    while !jam.waiting.is_empty() {
+        let fd = jam.waiting.pop_linear() catch { _ => break }
+        let into = std.bytes.Bytes.with_capacity(4096)
+        let got = std.sys.Net.recv(fd, mut into) catch { _ => 0 }
+        if got == 0 {
+            // Nothing yet. A handful of slow guests may wait; the rest are dropped.
+            if later.len() < 8 { later.push_linear(move fd) } else { std.sys.Net.close_quiet(move fd) }
+            continue
+        }
+        let text = std.text.from_utf8_slice(into.view_of()) catch { _ => "" }
+        answer(fd, parse(text, jam.code), guest_page, mut chrome, host, page_js)
+        std.sys.Net.close_quiet(move fd)
+    }
+    later.drain_with { move fd => jam.waiting.push_linear(move fd) }
+}
+
+test "a guest needs the code, and can only search or add" {
+    let ok = parse("GET /api?k=abc&cmd=search&arg=low%20tide HTTP/1.1\r\n", "abc")
+    assert ok.command == "search" && ok.argument == "low tide"
+    assert parse("GET /api?k=abc&cmd=toggle HTTP/1.1", "abc").command == "state"
+    assert parse("GET /api?k=nope&cmd=add&arg=1 HTTP/1.1", "abc").command == "refused"
+    assert parse("GET /?k=abc HTTP/1.1", "abc").command == "page"
+    assert parse("GET / HTTP/1.1", "abc").command == "refused"
+    assert parse("GET /?k= HTTP/1.1", "").command == "refused"
+}
+
+/// Ends any jam for good, closing its sockets.
+pub fn shut(move jam: Jam) needs { std.sys.Net } {
+    let Jam { listeners, waiting, .. } = move jam
+    listeners.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+    waiting.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+}

@@ -1,0 +1,687 @@
+/// A small window that stays out of the way: the cover, the words and a few
+/// white controls, over the cover's own colours.
+namespace bloodtune
+
+const WIDE: f32 = 326.0
+
+fn white(alpha: f32) -> ui.Color { ui.Color.srgb(255, 255, 255, alpha) }
+
+fn text(mut v: ui.View<Msg>, size: f32, weight: u8, ink: ui.Color, align: ui.TextAlign) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, weight), color: .Some(ink), text_align: .Some(align) })
+}
+
+/// A bare icon in a hit area that sends `msg`.
+fn button(mut v: ui.View<Msg>, key: str, shape: Icon, size: f32, hit: f32, ink: ui.Color, move msg: Msg) {
+    let look = v.style(ui.Style { radius: hit / 2.0, hover_bg: .Some(white(0.06)), pressed_opacity: .Some(0.5) })
+    v.col(key, ui.Box { w: .Fixed(hit), h: .Fixed(hit), style: look, pad: ui.Insets.all((hit - size) / 2.0) }) { mut v =>
+        icon(mut v, "mark", shape, size, ink)
+    }
+    v.on_click(move msg)
+}
+
+/// Album art once it has arrived, and a soft tile until then.
+fn artwork(mut v: ui.View<Msg>, s: State, key: str, size: f32) {
+    if s.images.lookup(key) is .Some(id) {
+        v.image("art", ui.Size { w: size, h: size }, id)
+    } else {
+        let tile = v.style(ui.Style { radius: size * 0.14, bg: .Some(white(0.1)) })
+        v.col("blank", ui.Box { w: .Fixed(size), h: .Fixed(size), style: tile }) { mut _v => }
+    }
+}
+
+/// A thin line, `level` of it lit, to click or drag. `pick` names the message
+/// for the fraction under the pointer, and whether it has been let go.
+fn slider(mut v: ui.View<Msg>, key: str, width: f32, level: f32, pick: |f32, bool| -> Msg) {
+    let track = v.style(ui.Style { radius: 3.0, bg: .Some(white(0.14)), clip_children: true })
+    let lit = v.style(ui.Style { bg: .Some(white(0.75)), animate: true })
+    let fill = width * ui.clamp01(level)
+    v.col(key, ui.Box { w: .Fixed(width), h: .Fixed(20.0), pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+        v.row("track", ui.Box { w: .Fixed(width), h: .Fixed(6.0), style: track }) { mut v =>
+            v.col("done", ui.Box { w: .Fixed(fill), h: .Fixed(6.0), style: lit }) { mut _v => }
+        }
+    }
+    v.on_drag { ev =>
+        .Some(pick(ev.ratio_x(), ev.kind is .End | .Cancel))
+    }
+}
+
+fn now_playing(mut v: ui.View<Msg>, s: State) {
+    let title = text(mut v, 19.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
+    let artist = text(mut v, 17.0, ui.FACE_REGULAR, white(0.55), .Left)
+    // As Apple has it: the cover is large while playing and draws back when
+    // paused. A playing still cover breathes very slightly.
+    let live = s.page.motion && s.moving.is_some()
+    let beat = s.frame.to_f32() * 0.033
+    let zoom: f32 = if !s.page.playing { 0.8 } else if live { 1.0 } else { 0.955 + std.f32.sin(beat * 1.6) * 0.035 }
+    let lift: f32 = if s.page.playing && !live { 8.0 + std.f32.sin(beat * 1.1) * 8.0 } else { 8.0 }
+    let moving = v.style(ui.Style { scale: zoom, animate: !s.page.playing })
+    let fresh = v.style(ui.Style { fade_enter: true, shadow_blur: 30.0, shadow_dy: 12.0, shadow_alpha: 0.35, radius: WIDE * 0.14 })
+    let clipped = v.style(ui.Style { clip_children: true })
+    v.col("playing", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 14.0 }) { mut v =>
+        v.col("float", ui.Box { w: .Fixed(WIDE), h: .Fixed(WIDE) }) { mut v =>
+        v.spacer("lift", .Fixed(WIDE), .Fixed(lift))
+        v.col("cover", ui.Box { w: .Fixed(WIDE), h: .Fixed(WIDE - 16.0), style: moving }) { mut v =>
+            // Keyed by the art itself, so a new track cross-fades in.
+            v.col(if s.page.cover.is_empty() { "none" } else { s.page.cover }, ui.Box { w: .Fixed(WIDE - 16.0), h: .Fixed(WIDE - 16.0), style: fresh }) { mut v =>
+                if live && s.moving is .Some(id) {
+                    v.image("motion", ui.Size { w: WIDE - 16.0, h: WIDE - 16.0 }, id)
+                } else {
+                    artwork(mut v, s, s.page.cover, WIDE - 16.0)
+                }
+            }
+        }
+        }
+        v.spacer("under", .Fill, .Fixed(4.0))
+        v.row("song", ui.Box { w: .Fixed(WIDE), gap: 8.0, align: .Center }) { mut v =>
+            v.col("names", ui.Box { gap: 2.0, style: clipped }) { mut v =>
+                let name = if s.page.title.is_empty() { "Not Playing" } else { s.page.title }
+                v.text_box("title", name, .Fill, .Fixed(24.0), title)
+                v.text_box("artist", s.page.artist, .Fill, .Fixed(22.0), artist)
+                if !s.page.artist.is_empty() { v.on_click(Msg.ArtistNamed { name: s.page.artist.clone() }) }
+            }
+            button(mut v, "save", .Heart, 18.0, 30.0, white(if s.page.saved { 1.0 } else { 0.4 }), .Save)
+        }
+        controls(mut v, s)
+    }
+}
+
+/// Scrubber, transport and volume.
+fn controls(mut v: ui.View<Msg>, s: State) {
+    let at = text(mut v, 11.0, ui.FACE_MEDIUM, white(0.45), .Left)
+    let left = text(mut v, 11.0, ui.FACE_MEDIUM, white(0.45), .Right)
+    v.col("controls", ui.Box { w: .Fixed(WIDE), gap: 14.0 }) { mut v =>
+        v.col("time", ui.Box { w: .Fixed(WIDE), gap: 0.0 }) { mut v =>
+            let duration = s.page.duration
+            let position = s.scrub ?? s.page.position
+            let level = if duration == 0 { 0.0 } else { position.to_f32() / duration.to_f32() }
+            slider(mut v, "scrub", WIDE, level) { at, done =>
+                let second = (at * duration.to_f32()).to_u64()
+                if done { Msg.Seek { second } } else { Msg.Scrub { second } }
+            }
+            v.row("times", ui.Box { w: .Fixed(WIDE) }) { mut v =>
+                v.text_box("at", clock(position), .Fixed(48.0), .Fixed(14.0), at)
+                v.space()
+                let remaining = if duration > position { duration - position } else { 0 }
+                v.text_box("left", "-${clock(remaining)}", .Fixed(48.0), .Fixed(14.0), left)
+            }
+        }
+        v.row("controls", ui.Box { w: .Fixed(WIDE), justify: .Center, gap: 40.0, align: .Center }) { mut v =>
+            button(mut v, "previous", .Previous, 36.0, 52.0, white(0.95), .Previous)
+            button(mut v, "toggle", if s.page.playing { .Pause } else { .Play }, 46.0, 62.0, white(1.0), .Toggle)
+            button(mut v, "next", .Next, 36.0, 52.0, white(0.95), .Next)
+        }
+        v.row("volume", ui.Box { w: .Fixed(WIDE), gap: 10.0, align: .Center }) { mut v =>
+            icon(mut v, "quiet", .Quiet, 14.0, white(0.45))
+            slider(mut v, "level", WIDE - 48.0, s.page.volume.to_f32() / 100.0) { at, _ =>
+                Msg.Volume { percent: (at * 100.0 + 0.5).to_u64() }
+            }
+            icon(mut v, "loud", .Loud, 14.0, white(0.45))
+        }
+    }
+}
+
+/// One song in a list: cover and names. Tapping it sends `msg`.
+fn song(mut v: ui.View<Msg>, s: State, item: Song, i: u64, move msg: Msg) {
+    let title = text(mut v, 14.0, ui.FACE_MEDIUM, white(0.95), .Left)
+    let muted = text(mut v, 12.0, ui.FACE_REGULAR, white(0.5), .Left)
+    let clipped = v.style(ui.Style { clip_children: true })
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(white(0.06)) })
+    v.row_ix(i, ui.Box { w: .Fixed(WIDE), gap: 12.0, align: .Center, style: row }) { mut v =>
+        artwork(mut v, s, item.art, 40.0)
+        v.col("names", ui.Box { gap: 2.0, style: clipped }) { mut v =>
+            v.text_box("title", item.title, .Fill, .Fixed(19.0), title)
+            v.text_box("artist", item.artist, .Fill, .Fixed(16.0), muted)
+        }
+    }
+    v.on_click(move msg)
+}
+
+/// One of the four wide toggles above the list; lit ones turn pale.
+fn pill(mut v: ui.View<Msg>, key: str, shape: Icon, on: bool, move msg: Msg) {
+    let look = v.style(ui.Style { radius: 16.0, bg: .Some(white(if on { 0.6 } else { 0.1 })), hover_opacity: .Some(0.8) })
+    let wide = (WIDE - 30.0) / 4.0
+    let ink = if on { ui.Color.srgb(40, 40, 46, 1.0) } else { white(0.85) }
+    v.col(key, ui.Box { w: .Fixed(wide), h: .Fixed(32.0), style: look, pad: ui.Insets.xy((wide - 18.0) / 2.0, 7.0) }) { mut v =>
+        icon(mut v, "mark", shape, 18.0, ink)
+    }
+    v.on_click(move msg)
+}
+
+fn queue(mut v: ui.View<Msg>, s: State) {
+    let name = text(mut v, 15.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
+    let muted = text(mut v, 13.0, ui.FACE_REGULAR, white(0.55), .Left)
+    let head = text(mut v, 14.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
+    let field = v.style(ui.Style { radius: 10.0, bg: .Some(white(0.08)), color: .Some(white(1.0)), pad: ui.Insets.xy(12.0, 7.0) })
+    let link = v.style(ui.Style { radius: 8.0, bg: .Some(white(0.0)), hover_bg: .Some(white(0.08)), color: .Some(white(0.55)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(6.0, 2.0) })
+    let plus = v.style(ui.Style { radius: 6.0, bg: .Some(white(0.1)) })
+    let clipped = v.style(ui.Style { clip_children: true })
+    v.col("queue", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("now", ui.Box { w: .Fixed(WIDE), gap: 10.0, align: .Center }) { mut v =>
+            artwork(mut v, s, s.page.cover, 52.0)
+            v.col("names", ui.Box { gap: 2.0, style: clipped }) { mut v =>
+                let title = if s.page.title.is_empty() { "Not Playing" } else { s.page.title }
+                v.text_box("title", title, .Fill, .Fixed(20.0), name)
+                v.text_box("artist", s.page.artist, .Fill, .Fixed(17.0), muted)
+            }
+            button(mut v, "save", .Heart, 17.0, 30.0, white(if s.page.saved { 1.0 } else { 0.5 }), .Save)
+            button(mut v, "share", .Share, 17.0, 30.0, white(0.5), .Share)
+        }
+        v.row("pills", ui.Box { w: .Fixed(WIDE), gap: 10.0 }) { mut v =>
+            pill(mut v, "shuffle", .Shuffle, s.page.shuffle, .Shuffle)
+            pill(mut v, "repeat", .Repeat, s.page.repeat > 0, .Repeat)
+            if s.provider == .Apple {
+                pill(mut v, "autoplay", .Infinity, s.page.autoplay, .Autoplay)
+                pill(mut v, "mix", .Blend, s.page.blend, .Blend)
+            }
+        }
+        v.row("title", ui.Box { w: .Fixed(WIDE), align: .Center }) { mut v =>
+            v.text_box("head", "Continue Playing", .Fill, .Fixed(20.0), head)
+            if s.finding { v.button_styled("mine", "Library", link, .Library) }
+            v.button_styled("clear", "Clear", link, .Clear)
+        }
+        if s.finding {
+            v.field("query", "Search Apple Music", s.query, ui.FieldSpec { style: field }, |move text| Msg.Query { text: move text })
+            v.on_key(.Enter, ui.Mods {}, Msg.Search)
+        }
+        v.scroll("songs", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            // What is playing is shown above, so the list is the rest.
+            for i in 0..s.page.results.len() {
+                if s.page.results[i].title != s.page.title || s.page.results[i].artist != s.page.artist {
+                    song(mut v, s, s.page.results[i], i, Msg.Play { index: i })
+                }
+            }
+            v.row("add", ui.Box { w: .Fixed(WIDE), gap: 12.0, align: .Center }) { mut v =>
+                v.col("box", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), pad: ui.Insets.all(11.0), style: plus }) { mut v =>
+                    icon(mut v, "plus", .Plus, 18.0, white(0.85))
+                }
+                v.text("words", "Add Songs to Queue", muted)
+            }
+            v.on_click(.Show { screen: .Search })
+        }
+        controls(mut v, s)
+    }
+}
+
+/// Large left-aligned lines, the sung one bright.
+fn lyrics(mut v: ui.View<Msg>, s: State) {
+    let note = text(mut v, 15.0, ui.FACE_MEDIUM, white(0.45), .Left)
+    let name = text(mut v, 13.0, ui.FACE_SEMIBOLD, white(0.95), .Left)
+    let muted = text(mut v, 12.0, ui.FACE_REGULAR, white(0.5), .Left)
+    v.col("lyrics", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 16.0 }) { mut v =>
+        v.row("song", ui.Box { w: .Fixed(WIDE), gap: 12.0, align: .Center }) { mut v =>
+            artwork(mut v, s, s.page.cover, 48.0)
+            v.col("names", ui.Box { gap: 2.0 }) { mut v =>
+                v.text_box("title", s.page.title, .Fill, .Fixed(18.0), name)
+                v.text_box("artist", s.page.artist, .Fill, .Fixed(16.0), muted)
+            }
+        }
+        let window = v.style(ui.Style { clip_children: true })
+        v.col("lines", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 16.0, style: window }) { mut v =>
+            if s.page.lyrics.is_empty() { v.text_box("note", s.page.lyrics_note, .Fixed(WIDE), .Fixed(22.0), note) }
+            for i in 0..s.page.lyrics.len() {
+                let sung = s.page.lyrics[i].now
+                // A line is keyed by its number, so as the window moves on it
+                // slides to its new place instead of jumping.
+                let slide = v.style(ui.Style { animate: true, fade_enter: true })
+                let look = text(mut v, 19.0, ui.FACE_BOLD, white(if sung { 1.0 } else { 0.3 }), .Left)
+                v.col_ix(s.page.lyrics[i].n, ui.Box { w: .Fixed(WIDE), gap: 1.0, style: slide }) { mut v =>
+                    for row in 0..s.page.lyrics[i].rows.len() {
+                        v.text_box("row${row}", s.page.lyrics[i].rows[row], .Fixed(WIDE), .Fixed(26.0), look)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Hosting a jam, or joining a friend's.
+fn jam(mut v: ui.View<Msg>, s: State) {
+    let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Center)
+    let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.55), .Center)
+    let link = text(mut v, 13.0, ui.FACE_MEDIUM, white(0.95), .Center)
+    let go = v.style(ui.Style { radius: 20.0, bg: .Some(white(0.14)), hover_bg: .Some(white(0.2)), pressed_opacity: .Some(0.6), color: .Some(white(1.0)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(26.0, 11.0) })
+    let field = v.style(ui.Style { radius: 10.0, bg: .Some(white(0.08)), color: .Some(white(1.0)), pad: ui.Insets.xy(12.0, 8.0) })
+    let quit = v.style(ui.Style { radius: 8.0, bg: .Some(white(0.0)), hover_bg: .Some(white(0.08)), color: .Some(white(0.45)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(10.0, 6.0) })
+    if !s.joined.is_empty() {
+        theirs(mut v, s, field, go, soft)
+        return
+    }
+    let on = !s.jam_link.is_empty()
+    v.col("jam", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+        v.text_box("title", if on { "Jam is on" } else { "Jam" }, .Fill, .Fixed(28.0), big)
+        v.text_box("how", "Friends on your Wi-Fi add songs by link.", .Fill, .Fixed(18.0), soft)
+        if on {
+            v.text_box("link", s.jam_link, .Fill, .Fixed(20.0), link)
+            v.text_box("count", "${s.page.jam_added} added", .Fill, .Fixed(18.0), soft)
+            v.button_styled("copy", "Copy link", go, .CopyLink)
+        }
+        v.button_styled("go", if on { "End Jam" } else { "Start Jam" }, go, .Jam)
+        v.spacer("apart", .Fill, .Fixed(24.0))
+        if !on {
+            v.text_box("or", "Or join a friend's", .Fill, .Fixed(18.0), soft)
+            v.field("paste", "Paste their jam link", s.jam_paste, ui.FieldSpec { w: .Fixed(WIDE), style: field }, |move text| Msg.JamPaste { text: move text })
+            v.on_key(.Enter, ui.Mods {}, Msg.Join)
+            v.button_styled("join", "Join", go, .Join)
+            if !s.jam_note.is_empty() { v.text_box("note", s.jam_note, .Fill, .Fixed(18.0), soft) }
+            v.spacer("apart2", .Fill, .Fixed(24.0))
+        }
+        let service = if s.provider == .Spotify { "Spotify" } else { "Apple Music" }
+        v.button_styled("out", "Sign out of $service", quit, .SignOut)
+        v.text_box("build", "version 14", .Fill, .Fixed(16.0), soft)
+    }
+}
+
+/// A friend's jam: what is playing there, and songs to send it.
+fn theirs(mut v: ui.View<Msg>, s: State, field: ui.StyleId, go: ui.StyleId, soft: ui.StyleId) {
+    let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Left)
+    let title = text(mut v, 14.0, ui.FACE_MEDIUM, white(0.95), .Left)
+    let muted = text(mut v, 12.0, ui.FACE_REGULAR, white(0.5), .Left)
+    let clipped = v.style(ui.Style { clip_children: true })
+    v.col("theirs", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 10.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fixed(WIDE), align: .Center }) { mut v =>
+            v.text_box("title", "Their jam", .Fill, .Fixed(28.0), big)
+            v.button_styled("leave", "Leave", go, .Leave)
+        }
+        let now = if !s.jam_note.is_empty() { s.jam_note } else if s.theirs.now.is_empty() { "Nothing playing" } else { s.theirs.now }
+        v.text_box("now", now, .Fixed(WIDE), .Fixed(18.0), muted)
+        v.row("bar", ui.Box { w: .Fixed(WIDE), gap: 8.0, align: .Center }) { mut v =>
+            v.field("term", "Songs or artists", s.jam_term, ui.FieldSpec { style: field }, |move text| Msg.JamTerm { text: move text })
+            v.on_key(.Enter, ui.Mods {}, Msg.JamSearch)
+            v.button_styled("find", "Search", go, .JamSearch)
+        }
+        v.scroll("found", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            if s.theirs.busy { v.text_box("busy", "Searching", .Fixed(WIDE), .Fixed(20.0), soft) }
+            for i in 0..s.theirs.results.len() {
+                v.row_ix(i, ui.Box { w: .Fixed(WIDE), gap: 10.0, align: .Center }) { mut v =>
+                    v.col("names", ui.Box { gap: 2.0, style: clipped }) { mut v =>
+                        v.text_box("title", s.theirs.results[i].title, .Fill, .Fixed(19.0), title)
+                        v.text_box("artist", s.theirs.results[i].artist, .Fill, .Fixed(16.0), muted)
+                    }
+                    let sent = s.added.contains(s.theirs.results[i].id)
+                    v.button_styled("add", if sent { "Added" } else { "Add" }, go, Msg.JamAdd { id: s.theirs.results[i].id.clone() })
+                }
+            }
+        }
+    }
+}
+
+fn search(mut v: ui.View<Msg>, s: State) {
+    let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Left)
+    let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.5), .Left)
+    let field = v.style(ui.Style { radius: 10.0, bg: .Some(white(0.08)), color: .Some(white(1.0)), pad: ui.Insets.xy(12.0, 8.0) })
+    let link = v.style(ui.Style { radius: 8.0, bg: .Some(white(0.1)), hover_bg: .Some(white(0.16)), color: .Some(white(0.9)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(12.0, 8.0) })
+    v.col("search", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 12.0 }) { mut v =>
+        v.text_box("title", "Search", .Fill, .Fixed(28.0), big)
+        v.row("bar", ui.Box { w: .Fixed(WIDE), gap: 8.0, align: .Center }) { mut v =>
+            v.field("query", "Songs or artists", s.query, ui.FieldSpec { style: field }, |move text| Msg.Query { text: move text })
+            v.on_key(.Enter, ui.Mods {}, Msg.Search)
+            v.button_styled("go", "Search", link, .Search)
+        }
+        v.scroll("found", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            if s.page.busy { v.text_box("busy", "Loading", .Fixed(WIDE), .Fixed(20.0), soft) }
+            if s.query.is_empty() {
+                discover(mut v, s)
+                return
+            }
+            for i in 0..s.page.artists.len() {
+                let name = text(mut v, 14.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
+                let row = v.style(ui.Style { radius: 10.0, hover_bg: .Some(white(0.08)) })
+                // Offset so these do not share identities with the song rows.
+                v.col_ix(10000 + i, ui.Box { w: .Fixed(WIDE) }) { mut v =>
+                    v.row("artist", ui.Box { w: .Fixed(WIDE), gap: 12.0, align: .Center, style: row }) { mut v =>
+                        artwork(mut v, s, s.page.artists[i].art, 48.0)
+                        v.col("names", ui.Box { gap: 2.0 }) { mut v =>
+                            v.text_box("name", s.page.artists[i].name, .Fill, .Fixed(19.0), name)
+                            v.text_box("what", "Artist", .Fill, .Fixed(16.0), soft)
+                        }
+                    }
+                    v.on_click(Msg.Artist { id: s.page.artists[i].id.clone() })
+                }
+            }
+            for i in 0..s.page.found.len() {
+                song(mut v, s, s.page.found[i], i, Msg.PlayFound { index: i })
+            }
+        }
+    }
+}
+
+/// Something new to listen to: picks three to a row, then a chart.
+fn discover(mut v: ui.View<Msg>, s: State) {
+    let head = text(mut v, 15.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
+    let small = text(mut v, 11.0, ui.FACE_MEDIUM, white(0.7), .Left)
+    let tile = v.style(ui.Style { hover_opacity: .Some(0.8) })
+    if !s.page.picks.is_empty() { v.text_box("picks", s.page.picks_label, .Fixed(WIDE), .Fixed(20.0), head) }
+    for line in 0..(s.page.picks.len() + 2) / 3 {
+        v.row_ix(20000 + line, ui.Box { w: .Fixed(WIDE), gap: 13.0 }) { mut v =>
+            for k in 0..3u64 {
+                let i = line * 3 + k
+                if i >= s.page.picks.len() { break }
+                v.col_ix(i, ui.Box { w: .Fixed(100.0), gap: 4.0, style: tile }) { mut v =>
+                    artwork(mut v, s, s.page.picks[i].art, 100.0)
+                    v.text_box("title", s.page.picks[i].name, .Fixed(100.0), .Fixed(15.0), small)
+                }
+                v.on_click(Msg.Pick { id: s.page.picks[i].id.clone() })
+            }
+        }
+    }
+    if !s.page.charts.is_empty() { v.text_box("chart", s.page.charts_label, .Fixed(WIDE), .Fixed(20.0), head) }
+    for i in 0..s.page.charts.len() {
+        song(mut v, s, s.page.charts[i], i, Msg.PlayChart { index: i })
+    }
+}
+
+/// An artist: photo, name, albums three to a row, then every song.
+fn artist(mut v: ui.View<Msg>, s: State) {
+    let big = text(mut v, 24.0, ui.FACE_BOLD, white(0.97), .Center)
+    let head = text(mut v, 15.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
+    let small = text(mut v, 11.0, ui.FACE_MEDIUM, white(0.7), .Left)
+    let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.5), .Center)
+    let tile = v.style(ui.Style { hover_opacity: .Some(0.8) })
+    v.col("artist", ui.Box { w: .Fixed(WIDE), h: .Fill }) { mut v =>
+        v.scroll("page", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            if s.page.artist_name.is_empty() {
+                v.text_box("wait", "Loading", .Fixed(WIDE), .Fixed(20.0), soft)
+            } else {
+                artwork(mut v, s, s.page.artist_art, 120.0)
+                v.text_box("name", s.page.artist_name, .Fixed(WIDE), .Fixed(30.0), big)
+                if !s.page.albums.is_empty() { v.text_box("albums", "Albums", .Fixed(WIDE), .Fixed(20.0), head) }
+                for line in 0..(s.page.albums.len() + 2) / 3 {
+                    v.row_ix(line, ui.Box { w: .Fixed(WIDE), gap: 13.0 }) { mut v =>
+                        for k in 0..3u64 {
+                            let i = line * 3 + k
+                            if i >= s.page.albums.len() { break }
+                            v.col_ix(i, ui.Box { w: .Fixed(100.0), gap: 4.0, style: tile }) { mut v =>
+                                artwork(mut v, s, s.page.albums[i].art, 100.0)
+                                v.text_box("title", s.page.albums[i].name, .Fixed(100.0), .Fixed(15.0), small)
+                            }
+                            v.on_click(Msg.Album { id: s.page.albums[i].id.clone() })
+                        }
+                    }
+                }
+                v.text_box("songs", "Songs", .Fixed(WIDE), .Fixed(20.0), head)
+                for i in 0..s.page.listing.len() {
+                    song(mut v, s, s.page.listing[i], i, Msg.PlayListed { index: i })
+                }
+            }
+        }
+    }
+}
+
+const EQ_HIGH: f32 = 180.0
+
+/// Ready-made shapes, in decibels for 60, 230, 910, 3.6k and 14k hertz.
+const PRESET_NAMES: [str; 16] = [
+    "Flat", "Bass", "Vocal", "Bright",
+    "Rock", "Pop", "Hip-Hop", "R&B",
+    "Jazz", "Electronic", "Classical", "Night",
+    "Treble Cut", "Acoustic", "Podcast", "Lo-Fi",
+]
+const PRESET_GAINS: [[i64; 5]; 16] = [
+    [0, 0, 0, 0, 0], [8, 4, 0, 0, 0], [-4, 0, 4, 4, 0], [0, 0, 0, 4, 8],
+    [5, 2, -2, 3, 5], [-1, 3, 5, 3, -1], [7, 5, 0, 1, 3], [6, 3, -2, 2, 4],
+    [3, 1, -1, 2, 4], [6, 2, -1, 3, 6], [4, 2, 0, 2, 3], [-4, -1, 2, 1, -5],
+    [0, 0, 0, -4, -8], [4, 1, 1, 3, 2], [-6, -1, 4, 4, -3], [5, 3, -2, -5, -10],
+]
+const EQ_TOP: f32 = 18.0
+
+/// Where a gain sits on the sliders: +12 dB at the top, -12 at the bottom.
+fn height_of(gain: i64) -> f32 { EQ_TOP + (EQ_HIGH - 2.0 * EQ_TOP) * (12 - gain).to_f32() / 24.0 }
+
+/// The gain at height `y`, to the nearest decibel.
+pub fn gain_at(y: f32) -> i64 {
+    let span = EQ_HIGH - 2.0 * EQ_TOP
+    let at = ui.clamp01((y - EQ_TOP) / span)
+    let steps = (at * 24.0 + 0.5).to_i64()
+    12 - steps
+}
+
+fn disc(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, radius: f32, ink: ui.Color) {
+    // A stroke as wide as its circle's radius twice over fills the circle.
+    c.arc(at, radius / 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: radius, ink })
+}
+
+/// Five sliders to drag, joined by the curve they make. The knobs spring to
+/// their places, and the one being held swells and glows.
+fn equalizer(mut v: ui.View<Msg>, s: State) {
+    let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Left)
+    let soft = text(mut v, 11.0, ui.FACE_MEDIUM, white(0.5), .Center)
+    let note = text(mut v, 12.0, ui.FACE_REGULAR, white(0.6), .Left)
+    let lane = WIDE / 5.0
+    v.col("eq", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+        v.text_box("title", "Equalizer", .Fill, .Fixed(28.0), big)
+        if !s.eq_problem.is_empty() { v.text_box("why", s.eq_problem, .Fill, .Fixed(20.0), note) }
+        if !s.eq_status.is_empty() { v.text_box("linked", s.eq_status, .Fill, .Fixed(20.0), note) }
+        let ys: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+        let swell: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+        for i in 0..5u64 {
+            ys[i] = v.spring("knob$i", height_of(s.eq[i]), motion.POP)
+            let held = if s.holding is .Some(band) { band == i } else { false }
+            swell[i] = v.spring("held$i", if held { 1.0 } else { 0.0 }, motion.POP)
+        }
+        v.stack("sliders", ui.Box { w: .Fixed(WIDE), h: .Fixed(EQ_HIGH) }) { mut v =>
+            v.canvas("drawing", ui.Size { w: WIDE, h: EQ_HIGH }) { mut c, _ =>
+                let middle = height_of(0)
+                for i in 0..5u64 {
+                    let x = lane * i.to_f32() + lane / 2.0
+                    c.line(ui.canvas.Pt { x, y: EQ_TOP }, ui.canvas.Pt { x, y: EQ_HIGH - EQ_TOP }, ui.canvas.StrokeStyle { width: 4.0, ink: white(0.13) })
+                    c.line(ui.canvas.Pt { x, y: middle }, ui.canvas.Pt { x, y: ys[i] }, ui.canvas.StrokeStyle { width: 4.0, ink: white(0.6) })
+                }
+                for i in 0..4u64 {
+                    let x = lane * i.to_f32() + lane / 2.0
+                    let from = ui.canvas.Pt { x, y: ys[i] }
+                    let to = ui.canvas.Pt { x: x + lane, y: ys[i + 1] }
+                    let one = ui.canvas.Pt { x: x + lane / 2.0, y: ys[i] }
+                    let two = ui.canvas.Pt { x: x + lane / 2.0, y: ys[i + 1] }
+                    c.cubic_bezier(from, one, two, to, ui.canvas.StrokeStyle { width: 2.0, ink: white(0.35) })
+                }
+                for i in 0..5u64 {
+                    let at = ui.canvas.Pt { x: lane * i.to_f32() + lane / 2.0, y: ys[i] }
+                    disc(mut c, at, 10.0 + 12.0 * swell[i], white(0.16 * swell[i]))
+                    disc(mut c, at, 9.0 + 3.0 * swell[i], white(1.0))
+                }
+            }
+            v.row("hands", ui.Box { w: .Fixed(WIDE), h: .Fixed(EQ_HIGH) }) { mut v =>
+                for band in 0..5u64 {
+                    v.col_ix(band, ui.Box { w: .Fixed(lane), h: .Fixed(EQ_HIGH) }) { mut _v => }
+                    // A plain click moves the knob there too.
+                    v.on_click(Msg.Release)
+                    v.on_drag { ev =>
+                        if ev.kind is .End | .Cancel {
+                            .Some(Msg.Release)
+                        } else {
+                            .Some(Msg.Band { band, gain: gain_at(ev.y - ev.rect.y) })
+                        }
+                    }
+                }
+            }
+        }
+        v.row("labels", ui.Box { w: .Fixed(WIDE) }) { mut v =>
+            for i in 0..5u64 {
+                v.col_ix(i, ui.Box { w: .Fixed(lane), gap: 2.0, align: .Center }) { mut v =>
+                    let db = if s.eq[i] > 0 { "+${s.eq[i]}" } else { "${s.eq[i]}" }
+                    v.text_box("db", db, .Fill, .Fixed(14.0), soft)
+                    v.text_box("hz", BANDS[i], .Fill, .Fixed(14.0), soft)
+                }
+            }
+        }
+        v.col("presets", ui.Box { w: .Fixed(WIDE), gap: 8.0 }) { mut v =>
+            for line in 0..4u64 {
+                v.row_ix(line, ui.Box { w: .Fixed(WIDE), gap: 8.0 }) { mut v =>
+                    for k in 0..4u64 {
+                        let i = line * 4 + k
+                        let on = s.eq == PRESET_GAINS[i]
+                        let look = v.style(ui.Style { radius: 10.0, text_align: .Some(.Center), bg: .Some(white(if on { 0.55 } else { 0.1 })), hover_opacity: .Some(0.8), pressed_opacity: .Some(0.6), color: .Some(if on { ui.Color.srgb(40, 40, 46, 1.0) } else { white(0.95) }), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+                        v.button_box("p$k", PRESET_NAMES[i], .Fixed((WIDE - 24.0) / 4.0), .Fixed(34.0), look, Msg.Preset { gains: PRESET_GAINS[i] })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One playlist or album: its cover, its name and its songs.
+fn playlist(mut v: ui.View<Msg>, s: State) {
+    let big = text(mut v, 20.0, ui.FACE_BOLD, white(0.97), .Center)
+    let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.5), .Center)
+    let play = v.style(ui.Style { radius: 12.0, text_align: .Some(.Center), bg: .Some(white(0.14)), hover_bg: .Some(white(0.22)), pressed_opacity: .Some(0.6), color: .Some(white(1.0)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(20.0, 10.0) })
+    v.col("playlist", ui.Box { w: .Fixed(WIDE), h: .Fill }) { mut v =>
+        v.scroll("page", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            artwork(mut v, s, s.page.listing_art, 130.0)
+            v.text_box("name", s.page.listing_name, .Fixed(WIDE), .Fixed(26.0), big)
+            if s.page.listing.is_empty() {
+                v.text_box("none", if s.page.busy { "Loading" } else { "No songs here" }, .Fixed(WIDE), .Fixed(20.0), soft)
+            } else {
+                v.button_box("all", "Play", .Fixed(140.0), .Fixed(38.0), play, .PlayListed { index: 0 })
+            }
+            for i in 0..s.page.listing.len() {
+                song(mut v, s, s.page.listing[i], i, Msg.PlayListed { index: i })
+            }
+        }
+    }
+}
+
+/// The user's playlists as covers, then their favorite songs.
+fn playlists(mut v: ui.View<Msg>, s: State) {
+    let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Left)
+    let head = text(mut v, 15.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
+    let small = text(mut v, 11.0, ui.FACE_MEDIUM, white(0.7), .Left)
+    let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.5), .Left)
+    let tile = v.style(ui.Style { hover_opacity: .Some(0.8) })
+    v.col("playlists", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 12.0 }) { mut v =>
+        v.text_box("title", "Playlists", .Fill, .Fixed(28.0), big)
+        v.scroll("list", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+            if s.page.playlists.is_empty() {
+                v.text_box("none", if s.page.busy { "Loading" } else { "No playlists yet" }, .Fixed(WIDE), .Fixed(20.0), soft)
+            }
+            for line in 0..(s.page.playlists.len() + 2) / 3 {
+                v.row_ix(30000 + line, ui.Box { w: .Fixed(WIDE), gap: 13.0 }) { mut v =>
+                    for k in 0..3u64 {
+                        let i = line * 3 + k
+                        if i >= s.page.playlists.len() { break }
+                        v.col_ix(i, ui.Box { w: .Fixed(100.0), gap: 4.0, style: tile }) { mut v =>
+                            artwork(mut v, s, s.page.playlists[i].art, 100.0)
+                            v.text_box("title", s.page.playlists[i].name, .Fixed(100.0), .Fixed(15.0), small)
+                        }
+                        v.on_click(Msg.Open { id: s.page.playlists[i].id.clone() })
+                    }
+                }
+            }
+            if !s.page.favorites.is_empty() { v.text_box("loved", s.page.favorites_label, .Fixed(WIDE), .Fixed(20.0), head) }
+            for i in 0..s.page.favorites.len() {
+                song(mut v, s, s.page.favorites[i], i, Msg.PlayFavorite { index: i })
+            }
+        }
+    }
+}
+
+/// The first screen: pick the one service to use.
+fn sign_in(mut v: ui.View<Msg>, s: State) {
+    let big = text(mut v, 28.0, ui.FACE_BOLD, white(0.97), .Center)
+    let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.55), .Center)
+    let choice = v.style(ui.Style { radius: 12.0, text_align: .Some(.Center), bg: .Some(white(0.14)), hover_bg: .Some(white(0.22)), color: .Some(white(1.0)), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(20.0, 14.0) })
+    let field = v.style(ui.Style { radius: 10.0, bg: .Some(white(0.08)), color: .Some(white(1.0)), pad: ui.Insets.xy(12.0, 7.0) })
+    v.col("sign_in", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+        v.text_box("name", "Bloodtune", .Fill, .Fixed(36.0), big)
+        v.text_box("how", "Sign in with one service.", .Fill, .Fixed(18.0), soft)
+        v.spacer("gap", .Fill, .Fixed(12.0))
+        v.button_box("apple", "Continue with Apple Music", .Fixed(WIDE), .Fixed(48.0), choice, .SignIn { provider: .Apple })
+        v.button_box("spotify", "Continue with Spotify", .Fixed(WIDE), .Fixed(48.0), choice, .SignIn { provider: .Spotify })
+        v.field("client", "Spotify client ID", s.client, ui.FieldSpec { w: .Fixed(WIDE), style: field }, |move text| Msg.ClientId { text: move text })
+        v.text_box("note", "Spotify needs Premium and a free client ID.", .Fill, .Fixed(18.0), soft)
+    }
+}
+
+/// What is playing, along the bottom of the other screens, so it can be paused
+/// or skipped without leaving them.
+fn mini(mut v: ui.View<Msg>, s: State) {
+    let name = text(mut v, 13.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
+    let pane = v.style(ui.Style { radius: 14.0, bg: .Some(white(0.1)), hover_bg: .Some(white(0.14)), fade_enter: true })
+    let clipped = v.style(ui.Style { clip_children: true })
+    v.row("mini", ui.Box { w: .Fixed(WIDE), h: .Fixed(52.0), gap: 8.0, align: .Center, style: pane, pad: ui.Insets.xy(7.0, 6.0) }) { mut v =>
+        artwork(mut v, s, s.page.cover, 40.0)
+        v.col("names", ui.Box { style: clipped }) { mut v =>
+            v.text_box("title", s.page.title, .Fill, .Fixed(18.0), name)
+        }
+        button(mut v, "toggle", if s.page.playing { .Pause } else { .Play }, 20.0, 34.0, white(1.0), .Toggle)
+        button(mut v, "next", .Next, 20.0, 34.0, white(0.9), .Next)
+    }
+    v.on_click(Msg.Show { screen: .NowPlaying })
+}
+
+fn screen_name(screen: Screen) -> str {
+    match screen {
+        .Queue => "queue",
+        .NowPlaying => "now",
+        .Lyrics => "lyrics",
+        .Jam => "jam",
+        .Playlists => "playlists",
+        .Search => "search",
+        .Equalizer => "equalizer",
+        .Artist => "artist",
+        .Playlist => "playlist",
+    }
+}
+
+/// A bottom icon. Choosing the lit one again goes back to the player.
+fn tab(mut v: ui.View<Msg>, s: State, key: str, shape: Icon, screen: Screen) {
+    let on = s.screen == screen
+    let lit = v.style(ui.Style { radius: 10.0, bg: .Some(white(if on { 0.14 } else { 0.0 })) })
+    v.col(key, ui.Box { w: .Fixed(40.0), h: .Fixed(32.0), pad: ui.Insets.xy(10.0, 6.0), style: lit }) { mut v =>
+        icon(mut v, "mark", shape, 20.0, white(if on { 1.0 } else { 0.5 }))
+    }
+    v.on_click(Msg.Show { screen: if on { .NowPlaying } else { screen } })
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let window = v.style(ui.Style { bg: .Some(ui.Color.srgb(24, 23, 27, 1.0)) })
+    let note = text(mut v, 11.0, ui.FACE_REGULAR, white(0.55), .Center)
+    let clear = v.style(ui.Style { pad: ui.Insets.xy(32.0, 20.0) })
+    v.stack("window", ui.Box { h: .Fill, style: window }) { mut v =>
+        // Keyed by the picture, so a new track's colours cross-fade in.
+        let fresh = v.style(ui.Style { fade_enter: true, fade_exit: true })
+        v.col(if s.page.backdrop.is_empty() { "none" } else { s.page.backdrop }, ui.Box { h: .Fill, style: fresh }) { mut v =>
+            if s.images.lookup(s.page.backdrop) is .Some(id) { v.image("sky", ui.Size { w: 390.0, h: 670.0 }, id) }
+        }
+        v.col("root", ui.Box { h: .Fill, gap: 8.0, align: .Center, style: clear }) { mut v =>
+            let out = s.provider == .Nobody
+            let problem = if !out { status(s) } else if s.problem == "starting Chrome" { "" } else { s.problem.clone() }
+            if !problem.is_empty() { v.text_box("status", problem, .Fixed(WIDE), .Fixed(14.0), note) }
+            if out {
+                sign_in(mut v, s)
+            } else {
+            // Keyed by the screen, so each one fades in as it arrives.
+            let arrive = v.style(ui.Style { fade_enter: true })
+            v.col(screen_name(s.screen), ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 8.0, align: .Center, style: arrive }) { mut v =>
+                match s.screen {
+                    .Queue => queue(mut v, s),
+                    .NowPlaying => now_playing(mut v, s),
+                    .Lyrics => lyrics(mut v, s),
+                    .Jam => jam(mut v, s),
+                    .Playlists => playlists(mut v, s),
+                    .Search => search(mut v, s),
+                    .Equalizer => equalizer(mut v, s),
+                    .Artist => artist(mut v, s),
+                    .Playlist => playlist(mut v, s),
+                }
+            }
+            let elsewhere = s.screen != .NowPlaying && s.screen != .Queue && s.screen != .Equalizer
+            if elsewhere && !s.page.title.is_empty() { mini(mut v, s) }
+            v.row("tabs", ui.Box { w: .Fixed(WIDE), h: .Fixed(32.0), justify: .Center, gap: 17.0 }) { mut v =>
+                tab(mut v, s, "words", .Lyrics, .Lyrics)
+                tab(mut v, s, "search", .Search, .Search)
+                tab(mut v, s, "eq", .Sliders, .Equalizer)
+                tab(mut v, s, "jam", .Friends, .Jam)
+                tab(mut v, s, "lists", .Playlists, .Playlists)
+                tab(mut v, s, "queue", .Queue, .Queue)
+            }
+            }
+        }
+    }
+}
+
+test "the sliders run from +12 at the top to -12 at the bottom" {
+    assert gain_at(EQ_TOP) == 12
+    assert gain_at(EQ_HIGH / 2.0) == 0
+    assert gain_at(EQ_HIGH) == -12
+    assert gain_at(height_of(5)) == 5
+}

@@ -1,0 +1,678 @@
+namespace bloodtune
+
+const HOST: str = "music.apple.com"
+
+/// The moving cover's width and height in pixels.
+pub const MOTION_SIZE: u64 = 260
+
+@derive(std.Json)
+pub struct Playlist { id: str, name: str, art: str = "" }
+
+/// One lyric line, already broken into rows.
+@derive(std.Json)
+pub struct Lyric { n: u64, now: bool, rows: Vec<str> }
+
+@derive(std.Json)
+pub struct Song { id: str, title: str, artist: str, art: str = "", seconds: u64 = 0 }
+
+/// A picture from `page.js`: `size` wide by `height` tall RGBA, base64.
+@derive(std.Json)
+pub struct Image { key: str, size: u64, height: u64, pixels: str }
+
+/// What `page.js` reports.
+@derive(std.Json)
+pub struct Snapshot {
+    ready: bool = false
+    signed_in: bool = false
+    playing: bool = false
+    busy: bool = false
+    error: str = ""
+    title: str = ""
+    artist: str = ""
+    cover: str = ""
+    backdrop: str = ""
+    position: u64 = 0
+    duration: u64 = 0
+    results: Vec<Song> = []
+    images: Vec<Image> = []
+    playlists: Vec<Playlist> = []
+    /// New things to try, and a chart, for when nothing is being searched.
+    picks: Vec<Playlist> = []
+    picks_label: str = ""
+    charts: Vec<Song> = []
+    charts_label: str = ""
+    /// The songs under the playlists.
+    favorites: Vec<Song> = []
+    favorites_label: str = ""
+    /// What a search found, and the songs of the page being looked at.
+    found: Vec<Song> = []
+    listing: Vec<Song> = []
+    listing_name: str = ""
+    listing_art: str = ""
+    /// Artists a search turned up.
+    artists: Vec<Playlist> = []
+    /// The artist whose page is loaded, and their albums.
+    artist_name: str = ""
+    artist_art: str = ""
+    albums: Vec<Playlist> = []
+    /// A link the page wants on the clipboard.
+    copy: str = ""
+    shuffle: bool = false
+    /// 0 off, 1 this song, 2 the whole queue.
+    repeat: u64 = 0
+    saved: bool = false
+    jam_added: u64 = 0
+    /// The song has a moving cover.
+    motion: bool = false
+    blend: bool = false
+    volume: u64 = 100
+    autoplay: bool = false
+    /// The lyric lines around the one being sung.
+    lyrics: Vec<Lyric> = []
+    lyrics_note: str = ""
+}
+
+pub enum Msg {
+    Tick
+    SignIn { provider: Provider }
+    SignOut
+    ClientId { text: str }
+    Show { screen: Screen }
+    /// Opens or closes the search field on the queue.
+    Find
+    /// The typing has paused; `seq` says which pause.
+    Settle { seq: u64 }
+    /// The pointer let go of a slider.
+    Release
+    /// Time to send the equalizer's new shape to the filter.
+    Flush
+    /// Sets one equalizer band, in decibels.
+    Band { band: u64, gain: i64 }
+    Preset { gains: [i64; 5] }
+    Pick { id: str }
+    PlayChart { index: u64 }
+    PlayFavorite { index: u64 }
+    PlayFound { index: u64 }
+    PlayListed { index: u64 }
+    Artist { id: str }
+    ArtistNamed { name: str }
+    Album { id: str }
+    /// Fills the queue from one of the playlists.
+    Open { id: str }
+    Clear
+    Shuffle
+    Repeat
+    Save
+    Share
+    /// A jam link being pasted, joining it, and leaving.
+    JamPaste { text: str }
+    Join
+    Leave
+    JamTerm { text: str }
+    JamSearch
+    JamAdd { id: str }
+    CopyLink
+    /// Starts the jam, or ends it.
+    Jam
+    Blend
+    Autoplay
+    Volume { percent: u64 }
+    Seek { second: u64 }
+    /// The scrubber is being dragged; nothing is sought until it is let go.
+    Scrub { second: u64 }
+    /// An animation step; the page is not asked for anything.
+    Frame
+    Query { text: str }
+    Search
+    Library
+    Play { index: u64 }
+    Toggle
+    Next
+    Previous
+}
+
+@derive(std.Eq, Copy)
+pub enum Screen {
+    Queue
+    NowPlaying
+    Lyrics
+    Jam
+    Playlists
+    Search
+    Equalizer
+    Artist
+    Playlist
+}
+
+pub struct State {
+    provider: Provider = .Nobody
+    client: str = ""
+    /// Spotify still has to be asked to show its sign-in page.
+    connecting: bool = false
+    /// The code Spotify sent back, until the page has traded it in.
+    code: str = ""
+    eq: [i64; 5] = [0, 0, 0, 0, 0]
+    /// Why the equalizer is not working, if it is not.
+    eq_problem: str = ""
+    /// Whether the music is reaching the equalizer, in words.
+    eq_status: str = ""
+    /// The page has to be told to send its pictures again.
+    forgot: bool = false
+    /// Keystrokes so far, to tell when typing has stopped.
+    typed: u64 = 0
+    /// The slider under the pointer.
+    holding: Option<u64> = .None
+    flushing: bool = false
+    scrub: Option<u64> = .None
+    /// An address the tab should go to on the next step.
+    going: str = ""
+    query: str = ""
+    screen: Screen = .NowPlaying
+    finding: bool = false
+    page: Snapshot = Snapshot {}
+    problem: str = "starting Chrome"
+    /// Art already uploaded to the window, by the key `page.js` gave it.
+    images: Map<str, ui.ImageId> = Map.new()
+    /// The link friends paste while a jam is on.
+    jam_link: str = ""
+    /// The link of a friend's jam: as typed, then once joined.
+    jam_paste: str = ""
+    joined: str = ""
+    jam_term: str = ""
+    theirs: JamState = JamState {}
+    added: Set<str> = Set.new()
+    jam_note: str = ""
+    frame: u64 = 0
+    /// The moving cover's texture, and the frame waiting to go into it.
+    moving: Option<ui.ImageId> = .None
+    next_frame: str = ""
+}
+
+pub fn clock(seconds: u64) -> str {
+    let s = seconds % 60
+    let pad = if s < 10 { "0" } else { "" }
+    "${seconds / 60}:$pad$s"
+}
+
+fn status(s: State) -> str {
+    if !s.problem.is_empty() { return s.problem.clone() }
+    if !s.page.ready { return "loading Apple Music" }
+    if !s.page.error.is_empty() { return s.page.error.clone() }
+    if s.page.busy { return "working" }
+    if !s.page.signed_in { return "sign in using the Chrome window" }
+    ""
+}
+
+/// The page command a message stands for. `Tick` only asks for a fresh snapshot.
+pub fn command(s: State, msg: Msg) -> str {
+    match msg {
+        .Search | .Settle { .. } => "\"search\",${std.json.encode(s.query)}",
+        .Library => "\"library\"",
+        .Show { screen } => match screen {
+            .Playlists => "\"playlists\"",
+            .Search => "\"discover\"",
+            _ => "\"state\"",
+        },
+        .Pick { id } => "\"pick\",${std.json.encode(id)}",
+        .PlayChart { index } => "\"playChart\",$index",
+        .PlayFavorite { index } => "\"playFavorite\",$index",
+        .Open { id } => "\"open\",${std.json.encode(id)}",
+        .Artist { id } => "\"artist\",${std.json.encode(id)}",
+        .ArtistNamed { name } => "\"artistNamed\",${std.json.encode(name)}",
+        .Album { id } => "\"album\",${std.json.encode(id)}",
+        .Play { index } => "\"play\",$index",
+        .PlayFound { index } => "\"playFound\",$index",
+        .PlayListed { index } => "\"playListed\",$index",
+        .Toggle => "\"toggle\"",
+        .Next => "\"next\"",
+        .Previous => "\"previous\"",
+        .Clear => "\"clear\"",
+        .Shuffle => "\"shuffle\"",
+        .Repeat => "\"repeat\"",
+        .Save => "\"save\"",
+        .Share => "\"share\"",
+        .Tick | .SignIn { .. } | .SignOut | .ClientId { .. } | .Query { .. } | .Band { .. } | .Release | .Flush | .Scrub { .. } | .JamPaste { .. } | .Join | .Leave | .JamTerm { .. } | .JamSearch | .JamAdd { .. } | .CopyLink | .Preset { .. } | .Find | .Jam | .Frame => "\"state\"",
+        .Blend => "\"blend\"",
+        .Autoplay => "\"autoplay\"",
+        .Volume { percent } => "\"volume\",$percent",
+        .Seek { second } => "\"seek\",$second",
+    }
+}
+
+/// Where each service lives and the script that drives it.
+pub struct Sites {
+    apple: str
+    spotify: str
+    art_js: str
+    apple_js: str
+    spotify_js: str
+}
+
+fn Sites.script(sites: Sites, provider: Provider) -> str {
+    let service = if provider == .Spotify { sites.spotify_js.clone() } else { sites.apple_js.clone() }
+    "${sites.art_js};$service"
+}
+
+/// Sends `msg` to the page and takes its snapshot.
+pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
+    if msg is .Query { text } {
+        s.query = text.clone()
+        return
+    }
+    if msg is .ClientId { text } {
+        s.client = text.trim().clone()
+        return
+    }
+    if msg is .SignIn { provider } {
+        if provider == .Spotify && s.client.is_empty() {
+            s.problem = "paste your Spotify client ID first"
+            return
+        }
+        s.provider = provider
+        s.connecting = provider == .Spotify
+        s.going = if provider == .Apple { sites.apple.clone() } else { sites.spotify.clone() }
+        s.problem = "opening the sign-in page"
+        return
+    }
+    if msg is .SignOut {
+        try {
+            let _ = evaluate(mut chrome, "", "localStorage.clear(), \"\"")?
+            forget(mut chrome)?
+            navigate(mut chrome, "about:blank")?
+        } catch {
+            Down { why } => s.problem = why.clone(),
+        }
+        s.provider = .Nobody
+        s.connecting = false
+        s.code = ""
+        s.going = ""
+        s.page = Snapshot {}
+        s.moving = .None
+        s.screen = .NowPlaying
+        return
+    }
+    if msg is .Band { band, gain } {
+        s.eq[band] = gain
+        s.holding = .Some(band)
+        return
+    }
+    if msg is .Release {
+        s.holding = .None
+        return
+    }
+    if msg is .Flush { return }
+    if msg is .Settle { seq } {
+        // Only the last pause counts, and one letter finds nothing useful.
+        if seq != s.typed || s.query.len() < 2 { return }
+    }
+    if msg is .Preset { gains } {
+        s.eq = gains
+        return
+    }
+    if msg is .JamPaste { text } {
+        s.jam_paste = text.clone()
+        return
+    }
+    if msg is .JamTerm { text } {
+        s.jam_term = text.clone()
+        return
+    }
+    if msg is .Join | .Leave | .JamSearch | .JamAdd { .. } | .CopyLink { return }
+    if msg is .Scrub { second } {
+        s.scrub = .Some(second)
+        return
+    }
+    if msg is .Seek { second } {
+        s.scrub = .None
+        s.page.position = second
+    }
+    // A drag says the same volume many times over.
+    if msg is .Volume { percent } {
+        if percent == s.page.volume { return }
+        s.page.volume = percent
+    }
+    if msg is .Frame {
+        s.frame += 1
+        // Every other step, fetch the moving cover's next frame.
+        if s.page.motion && s.screen == .NowPlaying && s.frame % 2 == 0 {
+            try {
+                s.next_frame = evaluate(mut chrome, "", "window.__bloodtuneMotion(${MOTION_SIZE})")?
+            } catch {
+                Down { why } => s.problem = why.clone(),
+            }
+        }
+        return
+    }
+    if msg is .Show { screen } {
+        s.screen = screen
+        if screen != .Playlists && screen != .Search { return }
+    }
+    if msg is .Find {
+        s.finding = s.screen != .Queue || !s.finding
+        s.screen = .Queue
+        return
+    }
+    // Picking a song brings up the player.
+    if msg is .Play { .. } | .PlayFound { .. } | .PlayListed { .. } | .PlayChart { .. } | .PlayFavorite { .. } { s.screen = .NowPlaying }
+    if msg is .Open { .. } | .Album { .. } | .Pick { .. } { s.screen = .Playlist }
+    if msg is .Artist { .. } | .ArtistNamed { .. } { s.screen = .Artist }
+    if s.provider == .Nobody { return }
+    let asked = command(s, msg)
+    try {
+        if !s.going.is_empty() {
+            navigate(mut chrome, s.going)?
+            s.going = ""
+            return
+        }
+        if s.provider == .Spotify {
+            let at = address(mut chrome)?
+            let code = code_in(at)
+            if !code.is_empty() {
+                s.code = code
+                s.going = sites.spotify.clone()
+                return
+            }
+            // Spotify's own sign-in pages are left alone.
+            if !at.starts_with(sites.spotify) {
+                s.problem = "finish signing in in the Chrome window"
+                return
+            }
+            if s.connecting {
+                asked = "\"connect\",${std.json.encode(s.client)}"
+            } else if !s.code.is_empty() {
+                asked = "\"code\",${std.json.encode(s.code)}"
+            }
+        }
+        let again = if s.forgot { "window.__btArt.forgetArt();" } else { "" }
+        s.forgot = false
+        let script = "${sites.script(s.provider)};${again}window.__bloodtune($asked)"
+        let json = evaluate(mut chrome, "", script)?
+        if s.provider == .Spotify { s.connecting = false }
+        let next = std.json.decode<Snapshot>(json)?
+        if next.title != s.page.title { s.moving = .None }
+        // The page sends each picture once, so any not yet uploaded have to be
+        // carried over to the new snapshot.
+        for image in move std.mem.replace(mut s.page.images, []) { next.images.push(move image) }
+        s.page = move next
+        if s.page.signed_in { s.code = "" }
+        s.problem = ""
+    } catch {
+        Down { why } => s.problem = why.clone(),
+        std.json.Bad { .. } => s.problem = "could not read the page's answer",
+    }
+}
+
+/// Moves newly arrived art into the window's textures.
+fn upload(mut s: State, mut window: ui.Window) needs { ui.WindowHost } {
+    for i in 0..s.page.images.len() {
+        let size = s.page.images[i].size
+        let height = s.page.images[i].height
+        let text = std.bytes.of_str(s.page.images[i].pixels)
+        let rgba = std.enc.base64_decode_vec(text.view_of(), .Standard) catch { _ => continue }
+        if rgba.len() != size * height * 4 { continue }
+        let key = s.page.images[i].key.clone()
+        s.images.insert(move key, window.upload_image(rgba.view_of(), size, height))
+    }
+    s.page.images.clear()
+    if s.images.len() > 700 {
+        for id in s.images.values() { window.release_image(id) }
+        s.images = Map.new()
+        s.forgot = true
+    }
+    if !s.next_frame.is_empty() {
+        let text = std.bytes.of_str(s.next_frame)
+        let rgba = std.enc.base64_decode_vec(text.view_of(), .Standard) catch { _ => [] }
+        if rgba.len() == MOTION_SIZE * MOTION_SIZE * 4 {
+            let old = s.moving ?? ui.ImageId.none()
+            s.moving = .Some(window.replace_image(old, rgba.view_of(), MOTION_SIZE, MOTION_SIZE))
+        }
+        s.next_frame = ""
+    }
+}
+
+fn has_xvfb() -> std.sys.Command {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "command -v Xvfb")
+    cmd
+}
+
+/// Everything about being in a friend's jam.
+fn visit(mut s: State, mut guest: Guest, msg: Msg) needs { std.sys.Net } {
+    if msg is .Leave {
+        s.joined = ""
+        s.theirs = JamState {}
+        s.added = Set.new()
+        s.jam_note = ""
+        return
+    }
+    let command = ""
+    let argument = ""
+    let link = if msg is .Join { s.jam_paste.clone() } else { s.joined.clone() }
+    match msg {
+        .Join => command = "state",
+        .JamSearch => {
+            command = "search"
+            argument = s.jam_term.clone()
+        }
+        .JamAdd { id } => {
+            command = "add"
+            argument = id.clone()
+            let _ = s.added.insert(id.clone())
+        }
+        // Between requests, look in now and then.
+        .Tick => if !s.joined.is_empty() && guest_idle(guest) { command = "state" },
+        _ => return,
+    }
+    try {
+        if !command.is_empty() { guest_ask(mut guest, link, command, argument)? }
+        let body = guest_read(mut guest)?
+        if !body.is_empty() {
+            s.theirs = std.json.decode<JamState>(body)?
+            s.jam_note = ""
+        }
+        if msg is .Join {
+            s.joined = link.clone()
+            s.jam_note = "Joining"
+        }
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => s.jam_note = "Can't reach that jam. Check the link and the Wi-Fi.",
+    }
+}
+
+/// Puts `text` on the desktop's clipboard. Chrome cannot: it has its own screen.
+fn copy(text: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "if [ -n \"$$WAYLAND_DISPLAY\" ]; then wl-copy -- \"$$1\"; else printf %s \"$$1\" | xclip -selection clipboard; fi >/dev/null 2>&1")
+    std.sys.arg(mut cmd, "sh")
+    std.sys.arg(mut cmd, text)
+    // Without a clipboard tool there is nowhere to put the link.
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}
+
+fn setting(name: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? fallback.clone()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let home = setting("HOME", ".")
+        let program = setting("BLOODTUNE_CHROME", "google-chrome")
+        let sites = try {
+            Sites {
+                apple: setting("BLOODTUNE_APPLE_URL", "https://music.apple.com/")
+                spotify: setting("BLOODTUNE_SPOTIFY_URL", "https://open.spotify.com/")
+                art_js: std.sys.Fs.read_text("art.js")?
+                apple_js: std.sys.Fs.read_text("apple.js")?
+                spotify_js: std.sys.Fs.read_text("spotify.js")?
+            }
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("bloodtune: run me from the project folder (the .js files were not found)")
+                return 1
+            }
+        }
+        let guest_page = std.sys.Fs.read_text("guest.html") catch {
+            _ => {
+                std.sys.Stdio.eprintln("bloodtune: run me from the project folder (guest.html not found)")
+                return 1
+            }
+        }
+        let config = "$home/.config/bloodtune"
+        // No file yet simply means nobody has signed in.
+        let account = read_account(std.sys.Fs.read_text("$config/account") ?? "")
+        let profile = "$home/.local/share/bloodtune/chrome"
+        // Without a virtual screen to hide it on, Chrome has to show.
+        let can_hide = try { std.sys.Process.run(has_xvfb())?.stdout; true } catch { _ => false }
+        let steady: u64 = 0
+        let gains = eq_saved(std.sys.Fs.read_text("$config/equalizer") ?? "")
+        let equalizer = Equalizer {}
+        let eq_problem = ""
+        // Started before Chrome, so there is somewhere for its sound to go.
+        try { eq_start(mut equalizer, config, gains)? } catch {
+            std.sys.IoError { .. } => eq_problem = "The equalizer needs PipeWire.",
+        }
+        let chrome = try {
+            launch(program, profile, "about:blank", can_hide)?
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("bloodtune: could not start $program: $e")
+                eq_shut(move equalizer)
+                return 1
+            }
+        }
+        let jam = Jam {}
+        let guest = Guest {}
+        let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer runner.close()
+        let state = State { provider: account.provider, client: account.client.clone(), eq: gains, eq_problem: eq_problem.clone() }
+        if account.provider == .Apple { state.going = sites.apple.clone() }
+        if account.provider == .Spotify { state.going = sites.spotify.clone() }
+        let spec = ui.app.WindowSpec { kind: ui.app.WindowSpec.standard(390.0, 670.0).kind, capacity: 4096 }
+        while runner.next(mut state, |now, mut sh| {
+            sh.window_with(ui.app.MAIN, "Bloodtune", spec)
+            sh.every("page", std.time.millis(500), .Tick)
+            // Only a playing song moves, so an idle window stays idle.
+            if now.page.playing { sh.every("frame", std.time.millis(33), .Frame) }
+        }, |_, s, mut v| draw(s, mut v), |mut s, move msg, mut cmds| {
+            if msg is .Jam {
+                if s.jam_link.is_empty() {
+                    try { start(mut jam)? } catch {
+                        std.sys.IoError { .. } | std.os.Errno { .. } => s.problem = "could not start the jam on port 8787",
+                    }
+                } else {
+                    stop(mut jam)
+                }
+                s.jam_link = jam.link.clone()
+                if !s.jam_link.is_empty() { std.sys.Stdio.eprintln("bloodtune: jam link ${s.jam_link}") }
+                return
+            }
+            if msg is .CopyLink { copy(s.jam_link) }
+            visit(mut s, mut guest, msg)
+            if msg is .Tick && s.provider != .Nobody {
+                serve(mut jam, guest_page, mut chrome, "", sites.script(s.provider))
+            }
+            if msg is .SignOut {
+                stop(mut jam)
+                s.jam_link = ""
+            }
+            let before = s.provider
+            update(mut s, mut chrome, sites, msg)
+            // Looked at only while the equalizer is on screen.
+            if msg is .Tick && s.screen == .Equalizer && s.eq_problem.is_empty() {
+                s.eq_status = eq_check()
+            }
+            if msg is .Query { .. } {
+                s.typed += 1
+                cmds.after(std.time.millis(300), Msg.Settle { seq: s.typed })
+            }
+            // A drag sends many moves; the filter hears a few of them.
+            if msg is .Band { .. } | .Preset { .. } && !s.flushing {
+                s.flushing = true
+                cmds.after(std.time.millis(90), Msg.Flush)
+            }
+            if msg is .Flush {
+                s.flushing = false
+                try { eq_apply(config, s.eq)? } catch {
+                    std.sys.IoError { .. } => s.problem = "could not change the equalizer",
+                }
+            }
+            if !s.page.copy.is_empty() {
+                copy(s.page.copy)
+                s.page.copy = ""
+            }
+            // Chrome shows while a sign-in is needed and hides otherwise. Each
+            // has to hold for a while, so a page that is loading moves nothing.
+            let signing_in = msg is .SignIn && s.provider != .Nobody
+            if msg is .Tick && s.provider != .Nobody {
+                let settled = s.page.ready && s.page.signed_in == !chrome.hidden
+                steady = if settled { steady + 1 } else { 0 }
+            }
+            let limit: u64 = if chrome.hidden { 30 } else { 8 }
+            if can_hide && (signing_in && chrome.hidden || steady >= limit) {
+                steady = 0
+                try { relaunch(mut chrome, program, profile, !chrome.hidden)? } catch {
+                    std.sys.IoError { .. } => s.problem = "could not restart Chrome",
+                }
+                if s.provider != .Nobody {
+                    s.going = if s.provider == .Apple { sites.apple.clone() } else { sites.spotify.clone() }
+                    s.connecting = s.provider == .Spotify && !chrome.hidden
+                }
+                s.page = Snapshot {}
+                s.moving = .None
+            }
+            if s.provider != before {
+                try {
+                    std.sys.Fs.make_dir_all(config)?
+                    std.sys.write_text("$config/account", account_text(s.provider, s.client))?
+                } catch {
+                    std.sys.IoError { .. } => s.problem = "could not remember the sign-in",
+                }
+            }
+        }) {
+            if !state.page.images.is_empty() || !state.next_frame.is_empty() {
+                let _ = runner.with_window(ui.app.MAIN) { mut window => upload(mut state, mut window) }
+                runner.invalidate(ui.app.MAIN)
+            }
+        }
+        close(move chrome)
+        shut(move jam)
+        guest_shut(move guest)
+        eq_shut(move equalizer)
+        0
+    }
+}
+
+test "formats a track position" {
+    assert clock(5) == "0:05"
+    assert clock(185) == "3:05"
+}
+
+test "a search term cannot escape into the script" {
+    let s = State { query: "a\"); alert(1); (\"" }
+    assert command(s, .Search) == "\"search\",\"a\\\"); alert(1); (\\\"\""
+}
+
+test "picks the Apple Music tab" {
+    let reply = "{\"result\":{\"targetInfos\":[{\"targetId\":\"A\",\"type\":\"page\",\"url\":\"about:blank\"},{\"targetId\":\"B\",\"type\":\"page\",\"url\":\"https://music.apple.com/us/new\"}]},\"id\":1}"
+    assert find_target(reply, "music.apple.com")? == "B"
+    assert reply_id(reply) == 1
+}
+
+test "no button has lost its command in a service's script" {
+    provide { std.sys.Host } {
+        let apple = std.sys.Fs.read_text("apple.js")?
+        for name in ["search", "library", "play", "toggle", "next", "previous", "clear", "shuffle", "repeat", "save", "share", "blend", "autoplay", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "discover", "pick"] {
+            assert apple.contains("\n    $name: ")
+        }
+        let spotify = std.sys.Fs.read_text("spotify.js")?
+        for name in ["playFound", "playListed", "playChart", "playFavorite"] {
+            assert apple.contains("commands.$name = ")
+        }
+        // Spotify has no autoplay or blend, and the window hides those two.
+        for name in ["search", "library", "play", "toggle", "next", "previous", "clear", "shuffle", "repeat", "save", "share", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "discover", "pick"] {
+            assert spotify.contains("\n    $name: ")
+        }
+    }
+}

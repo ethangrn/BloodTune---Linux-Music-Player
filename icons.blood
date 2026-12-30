@@ -1,0 +1,186 @@
+/// The player's icons, drawn on a 24 unit grid.
+namespace bloodtune
+
+@derive(Copy, Eq)
+pub enum Icon {
+    Play
+    Pause
+    Next
+    Previous
+    Shuffle
+    Repeat
+    Heart
+    Share
+    Queue
+    NowPlaying
+    Lyrics
+    Search
+    Back
+    Friends
+    Blend
+    Quiet
+    Loud
+    Infinity
+    Plus
+    Playlists
+    Sliders
+}
+
+struct Pen { u: f32, ink: ui.Color }
+
+fn at(p: Pen, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: x * p.u, y: y * p.u } }
+
+fn stroke(mut c: ui.canvas.Ctx, p: Pen, x1: f32, y1: f32, x2: f32, y2: f32) {
+    c.line(at(p, x1, y1), at(p, x2, y2), ui.canvas.StrokeStyle { width: 1.8 * p.u, ink: p.ink })
+}
+
+fn curve(mut c: ui.canvas.Ctx, p: Pen, x1: f32, y1: f32, cx: f32, cy: f32, x2: f32, y2: f32) {
+    c.quad_bezier(at(p, x1, y1), at(p, cx, cy), at(p, x2, y2), ui.canvas.StrokeStyle { width: 1.8 * p.u, ink: p.ink })
+}
+
+fn circle(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, r: f32) {
+    c.arc(at(p, x, y), r * p.u, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.8 * p.u, ink: p.ink })
+}
+
+fn wedge(mut c: ui.canvas.Ctx, p: Pen, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32) {
+    c.tri_solid(at(p, x1, y1), at(p, x2, y2), at(p, x3, y3), p.ink, 0)
+}
+
+fn block(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, w: f32, h: f32) {
+    wedge(mut c, p, x, y, x + w, y, x + w, y + h)
+    wedge(mut c, p, x, y, x + w, y + h, x, y + h)
+}
+
+fn paint(mut c: ui.canvas.Ctx, p: Pen, icon: Icon) {
+    match icon {
+        .Play => wedge(mut c, p, 8.0, 5.0, 19.0, 12.0, 8.0, 19.0),
+        .Pause => {
+            block(mut c, p, 6.5, 5.0, 4.0, 14.0)
+            block(mut c, p, 13.5, 5.0, 4.0, 14.0)
+        }
+        .Next => {
+            wedge(mut c, p, 2.0, 6.0, 12.0, 12.0, 2.0, 18.0)
+            wedge(mut c, p, 12.0, 6.0, 22.0, 12.0, 12.0, 18.0)
+        }
+        .Previous => {
+            wedge(mut c, p, 22.0, 6.0, 12.0, 12.0, 22.0, 18.0)
+            wedge(mut c, p, 12.0, 6.0, 2.0, 12.0, 12.0, 18.0)
+        }
+        .Shuffle => {
+            stroke(mut c, p, 4.0, 19.0, 19.0, 5.0)
+            stroke(mut c, p, 4.0, 5.0, 9.0, 10.0)
+            stroke(mut c, p, 14.0, 14.0, 19.0, 19.0)
+            stroke(mut c, p, 15.0, 4.5, 20.0, 4.5)
+            stroke(mut c, p, 19.5, 4.5, 19.5, 9.0)
+            stroke(mut c, p, 15.0, 19.5, 20.0, 19.5)
+            stroke(mut c, p, 19.5, 15.0, 19.5, 19.5)
+        }
+        .Repeat => {
+            stroke(mut c, p, 5.0, 7.0, 19.0, 7.0)
+            stroke(mut c, p, 5.0, 7.0, 5.0, 11.0)
+            stroke(mut c, p, 19.0, 17.0, 5.0, 17.0)
+            stroke(mut c, p, 19.0, 17.0, 19.0, 13.0)
+            wedge(mut c, p, 17.0, 3.5, 22.0, 7.0, 17.0, 10.5)
+            wedge(mut c, p, 7.0, 13.5, 2.0, 17.0, 7.0, 20.5)
+        }
+        .Heart => {
+            curve(mut c, p, 12.0, 20.0, 3.0, 14.0, 3.0, 9.0)
+            curve(mut c, p, 3.0, 9.0, 3.0, 4.0, 7.5, 4.5)
+            curve(mut c, p, 7.5, 4.5, 10.5, 4.8, 12.0, 8.0)
+            curve(mut c, p, 12.0, 8.0, 13.5, 4.8, 16.5, 4.5)
+            curve(mut c, p, 16.5, 4.5, 21.0, 4.0, 21.0, 9.0)
+            curve(mut c, p, 21.0, 9.0, 21.0, 14.0, 12.0, 20.0)
+        }
+        .Share => {
+            circle(mut c, p, 17.0, 5.5, 2.6)
+            circle(mut c, p, 6.0, 12.0, 2.6)
+            circle(mut c, p, 17.0, 18.5, 2.6)
+            stroke(mut c, p, 8.3, 10.7, 14.7, 6.8)
+            stroke(mut c, p, 8.3, 13.3, 14.7, 17.2)
+        }
+        .Queue => {
+            stroke(mut c, p, 3.0, 6.0, 15.0, 6.0)
+            stroke(mut c, p, 3.0, 11.0, 15.0, 11.0)
+            stroke(mut c, p, 3.0, 16.0, 10.0, 16.0)
+            stroke(mut c, p, 18.0, 9.0, 18.0, 17.0)
+            stroke(mut c, p, 18.0, 9.0, 21.0, 9.0)
+            circle(mut c, p, 16.0, 17.5, 1.8)
+        }
+        .NowPlaying => {
+            circle(mut c, p, 12.0, 12.0, 9.0)
+            wedge(mut c, p, 10.0, 8.0, 16.0, 12.0, 10.0, 16.0)
+        }
+        .Lyrics => {
+            stroke(mut c, p, 3.0, 5.0, 14.0, 5.0)
+            stroke(mut c, p, 3.0, 5.0, 3.0, 19.0)
+            stroke(mut c, p, 3.0, 19.0, 14.0, 19.0)
+            stroke(mut c, p, 6.5, 10.0, 11.0, 10.0)
+            stroke(mut c, p, 6.5, 14.0, 11.0, 14.0)
+            stroke(mut c, p, 18.0, 4.0, 18.0, 12.0)
+            stroke(mut c, p, 18.0, 4.0, 21.0, 4.0)
+            circle(mut c, p, 16.2, 13.0, 1.8)
+        }
+        .Search => {
+            circle(mut c, p, 10.5, 10.5, 6.0)
+            stroke(mut c, p, 15.0, 15.0, 20.0, 20.0)
+        }
+        .Friends => {
+            circle(mut c, p, 9.0, 8.0, 3.2)
+            curve(mut c, p, 3.0, 20.0, 3.0, 13.5, 9.0, 13.5)
+            curve(mut c, p, 9.0, 13.5, 15.0, 13.5, 15.0, 20.0)
+            circle(mut c, p, 17.0, 9.0, 2.5)
+            curve(mut c, p, 17.0, 14.0, 21.0, 14.5, 21.0, 19.0)
+        }
+        .Blend => {
+            circle(mut c, p, 9.0, 12.0, 6.0)
+            circle(mut c, p, 15.0, 12.0, 6.0)
+        }
+        .Quiet => {
+            block(mut c, p, 7.0, 9.0, 4.0, 6.0)
+            wedge(mut c, p, 10.0, 9.0, 16.0, 4.0, 16.0, 20.0)
+            wedge(mut c, p, 10.0, 9.0, 16.0, 20.0, 10.0, 15.0)
+        }
+        .Loud => {
+            block(mut c, p, 2.0, 9.0, 4.0, 6.0)
+            wedge(mut c, p, 5.0, 9.0, 11.0, 4.0, 11.0, 20.0)
+            wedge(mut c, p, 5.0, 9.0, 11.0, 20.0, 5.0, 15.0)
+            curve(mut c, p, 14.0, 9.0, 16.5, 12.0, 14.0, 15.0)
+            curve(mut c, p, 17.0, 6.0, 22.0, 12.0, 17.0, 18.0)
+        }
+        .Infinity => {
+            curve(mut c, p, 12.0, 12.0, 8.0, 5.0, 4.5, 9.0)
+            curve(mut c, p, 4.5, 9.0, 2.0, 12.0, 4.5, 15.0)
+            curve(mut c, p, 4.5, 15.0, 8.0, 19.0, 12.0, 12.0)
+            curve(mut c, p, 12.0, 12.0, 16.0, 5.0, 19.5, 9.0)
+            curve(mut c, p, 19.5, 9.0, 22.0, 12.0, 19.5, 15.0)
+            curve(mut c, p, 19.5, 15.0, 16.0, 19.0, 12.0, 12.0)
+        }
+        .Plus => {
+            stroke(mut c, p, 12.0, 4.0, 12.0, 20.0)
+            stroke(mut c, p, 4.0, 12.0, 20.0, 12.0)
+        }
+        .Playlists => {
+            block(mut c, p, 4.0, 4.0, 7.0, 7.0)
+            block(mut c, p, 13.0, 4.0, 7.0, 7.0)
+            block(mut c, p, 4.0, 13.0, 7.0, 7.0)
+            block(mut c, p, 13.0, 13.0, 7.0, 7.0)
+        }
+        .Sliders => {
+            stroke(mut c, p, 6.0, 4.0, 6.0, 20.0)
+            stroke(mut c, p, 12.0, 4.0, 12.0, 20.0)
+            stroke(mut c, p, 18.0, 4.0, 18.0, 20.0)
+            block(mut c, p, 3.5, 13.0, 5.0, 3.5)
+            block(mut c, p, 9.5, 6.5, 5.0, 3.5)
+            block(mut c, p, 15.5, 11.0, 5.0, 3.5)
+        }
+        .Back => {
+            stroke(mut c, p, 5.0, 12.0, 19.0, 12.0)
+            stroke(mut c, p, 5.0, 12.0, 11.0, 6.0)
+            stroke(mut c, p, 5.0, 12.0, 11.0, 18.0)
+        }
+    }
+}
+
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, shape: Icon, size: f32, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: size, h: size }) { mut c, _ => paint(mut c, Pen { u: size / 24.0, ink }, shape) }
+}

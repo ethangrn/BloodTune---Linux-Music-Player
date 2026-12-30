@@ -1,0 +1,61 @@
+/// Which service is signed in (only ever one), and Spotify's client ID.
+namespace bloodtune
+
+@derive(std.Eq, Copy)
+pub enum Provider {
+    Nobody
+    Apple
+    Spotify
+}
+
+/// The port in the redirect address registered with Spotify. Nothing listens on
+/// it: the code is read from the tab's address after the redirect.
+const CALLBACK: str = "http://127.0.0.1:8788/callback?"
+
+pub struct Account {
+    provider: Provider = .Nobody
+    client: str = ""
+}
+
+pub fn read_account(text: str) -> Account {
+    let lines = text.lines()
+    let account = Account {}
+    if lines.len() > 0 {
+        if lines[0] == "apple" { account.provider = .Apple }
+        if lines[0] == "spotify" { account.provider = .Spotify }
+    }
+    if lines.len() > 1 { account.client = lines[1].trim().clone() }
+    account
+}
+
+pub fn account_text(provider: Provider, client: str) -> str {
+    let name = match provider {
+        .Nobody => "none",
+        .Apple => "apple",
+        .Spotify => "spotify",
+    }
+    "$name\n$client\n"
+}
+
+/// The sign-in code in a redirect address, or "" for any other address.
+pub fn code_in(url: str) -> str {
+    if !url.starts_with(CALLBACK) { return "" }
+    let parts = url.split("?")
+    for pair in parts[1].split("&") {
+        let halves = pair.split("=")
+        if halves.len() == 2 && halves[0] == "code" { return halves[1].clone() }
+    }
+    ""
+}
+
+test "remembers one service and the client id" {
+    let account = read_account(account_text(.Spotify, "abc123"))
+    assert account.provider == .Spotify && account.client == "abc123"
+    assert read_account("").provider == .Nobody
+}
+
+test "reads the code only from our redirect" {
+    assert code_in("http://127.0.0.1:8788/callback?code=xyz&state=1") == "xyz"
+    assert code_in("https://open.spotify.com/?code=xyz") == ""
+    assert code_in("http://127.0.0.1:8788/callback?error=access_denied") == ""
+}

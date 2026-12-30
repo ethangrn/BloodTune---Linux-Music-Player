@@ -1,0 +1,181 @@
+/// Drives Chrome over `--remote-debugging-pipe`: NUL-terminated JSON on a
+/// private pipe, so nothing else on the machine can reach the signed-in page.
+namespace bloodtune
+
+
+const REPLY_TIMEOUT_NS: u64 = 5_000_000_000
+
+pub struct Down { why: str }
+
+pub struct Chrome {
+    child: std.sys.IoChild
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    next_id: u64 = 1
+    session: str = ""
+    pub hidden: bool = false
+}
+
+/// The process: Chrome itself, or `hidden.sh` around it.
+fn spawn(program: str, profile: str, url: str, hidden: bool) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    // PULSE_SINK sends the sound through the equalizer; without one it is ignored.
+    std.sys.arg(mut cmd, "export PULSE_SINK=bloodtune_eq; exec \"$0\" \"$@\" 3<&0 4>&1 0</dev/null 1>/dev/null 2>/dev/null")
+    if hidden {
+        std.sys.arg(mut cmd, "sh")
+        std.sys.arg(mut cmd, "hidden.sh")
+    }
+    std.sys.arg(mut cmd, program)
+    std.sys.arg(mut cmd, "--remote-debugging-pipe")
+    std.sys.arg(mut cmd, "--user-data-dir=$profile")
+    std.sys.arg(mut cmd, "--no-first-run")
+    std.sys.arg(mut cmd, "--no-default-browser-check")
+    std.sys.arg(mut cmd, "--autoplay-policy=no-user-gesture-required")
+    std.sys.arg(mut cmd, "--app=$url")
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+pub fn launch(program: str, profile: str, url: str, hidden: bool) -> Chrome needs { std.sys.Process } fails { std.sys.IoError } {
+    Chrome { child: spawn(program, profile, url, hidden)?, hidden }
+}
+
+/// Quits Chrome and starts it again, showing or not. The old one has to be gone
+/// first, or the new one would hand over to it and leave.
+pub fn relaunch(mut c: Chrome, program: str, profile: str, hidden: bool) needs { std.sys.Process } fails { std.sys.IoError } {
+    c.session = ""
+    let _ = call(mut c, "Browser.close", "{}") catch { _ => "" }
+    let _ = c.child.wait_within(REPLY_TIMEOUT_NS) catch { _ => .None }
+    let next = spawn(program, profile, "about:blank", hidden)?
+    let old = std.mem.replace(mut c.child, move next)
+    old.abort()
+    c.pending = std.bytes.Bytes.new()
+    c.session = ""
+    c.hidden = hidden
+}
+
+/// The next NUL-terminated message.
+fn read_message(mut c: Chrome) -> str fails { Down } {
+    let chunk = std.bytes.Bytes.with_capacity(65536)
+    loop {
+        let data = c.pending.view_of()
+        for i in 0..data.len() {
+            if data[i] == 0 {
+                let text = std.text.from_utf8_slice(data[0..i]) catch { _ => fail Down { why: "Chrome sent invalid text" } }
+                let rest = std.bytes.Bytes.new()
+                rest.push_bytes(data[i + 1..data.len()])
+                c.pending = move rest
+                return text
+            }
+        }
+        chunk.clear()
+        let n = c.child.read_stdout_within(mut chunk, REPLY_TIMEOUT_NS) catch { _ => fail Down { why: "Chrome stopped answering" } }
+        if n == 0 { fail Down { why: "Chrome was closed" } }
+        c.pending.push_bytes(chunk.view_of())
+    }
+}
+
+/// Sends one command and returns its reply, skipping the events in between.
+/// `params` is a JSON object.
+fn call(mut c: Chrome, method: str, params: str) -> str fails { Down } {
+    let id = c.next_id
+    c.next_id += 1
+    let to = if c.session.is_empty() { "" } else { ",\"sessionId\":${std.json.encode(c.session)}" }
+    let message = "{\"id\":$id,\"method\":\"$method\",\"params\":$params$to}"
+    let out = std.bytes.Bytes.new()
+    out.push_str(message)
+    out.push_byte(0)
+    c.child.write_all(out.view_of()) catch { _ => fail Down { why: "Chrome was closed" } }
+    loop {
+        let reply = read_message(mut c)?
+        if reply_id(reply) == id { return reply }
+    }
+}
+
+/// The `id` of a reply, or 0 for an event.
+pub fn reply_id(message: str) -> u64 {
+    try {
+        let top = std.json.Cursor.new(std.bytes.of_str(message).view_of())
+        top.u64_or("id", 0)?
+    } catch {
+        _ => 0
+    }
+}
+
+/// The session of the first tab showing `host`, from a `Target.getTargets` reply.
+pub fn find_target(reply: str, host: str) -> str fails { std.json.Bad, NotFound } {
+    let bytes = std.bytes.of_str(reply)
+    let targets = std.json.Cursor.new(bytes.view_of()).field("result")?.field("targetInfos")?
+    while targets.next_elem()? is .Some(t) {
+        if t.str_or("type", "")? == "page" && t.str_or("url", "")?.contains(host) {
+            return t.field("targetId")?.as_str()?
+        }
+    }
+    fail NotFound {}
+}
+
+fn attach(mut c: Chrome, host: str) fails { Down } {
+    c.session = ""
+    let targets = call(mut c, "Target.getTargets", "{}")?
+    let target = try { find_target(targets, host)? } catch { _ => fail Down { why: "waiting for the Apple Music page" } }
+    let params = "{\"targetId\":${std.json.encode(target)},\"flatten\":true}"
+    let reply = call(mut c, "Target.attachToTarget", params)?
+    c.session = try {
+        let bytes = std.bytes.of_str(reply)
+        std.json.Cursor.new(bytes.view_of()).field("result")?.field("sessionId")?.as_str()?
+    } catch {
+        _ => fail Down { why: "could not attach to the Apple Music page" }
+    }
+}
+
+/// Runs `script` in the page on `host` and returns the string it evaluates to.
+pub fn evaluate(mut c: Chrome, host: str, script: str) -> str fails { Down } {
+    if c.session.is_empty() { attach(mut c, host)? }
+    let params = "{\"expression\":${std.json.encode(script)},\"returnByValue\":true,\"userGesture\":true}"
+    let reply = call(mut c, "Runtime.evaluate", params)?
+    try {
+        let bytes = std.bytes.of_str(reply)
+        std.json.Cursor.new(bytes.view_of()).field("result")?.field("result")?.field("value")?.as_str()?
+    } catch {
+        _ => {
+            c.session = ""
+            fail Down { why: "the page is still loading" }
+        }
+    }
+}
+
+/// Asks Chrome to quit, so it saves the sign-in, and stops it if it will not.
+pub fn close(move c: Chrome) needs { std.sys.Process } {
+    c.session = ""
+    let _ = call(mut c, "Browser.close", "{}") catch { _ => "" }
+    let Chrome { child, .. } = move c
+    let _ = child.wait_within(REPLY_TIMEOUT_NS) catch { _ => .None }
+    child.abort()
+}
+
+/// Runs one command on the tab itself, attaching first if need be.
+fn tab_call(mut c: Chrome, method: str, params: str) -> str fails { Down } {
+    if c.session.is_empty() { attach(mut c, "")? }
+    call(mut c, method, params)?
+}
+
+pub fn navigate(mut c: Chrome, url: str) fails { Down } {
+    let _ = tab_call(mut c, "Page.navigate", "{\"url\":${std.json.encode(url)}}")?
+}
+
+/// The address the tab is on, even if the page there failed to load.
+pub fn address(mut c: Chrome) -> str fails { Down } {
+    let reply = tab_call(mut c, "Page.getNavigationHistory", "{}")?
+    try {
+        let bytes = std.bytes.of_str(reply)
+        let result = std.json.Cursor.new(bytes.view_of()).field("result")?
+        let current = result.field("currentIndex")?.as_u64()?
+        result.field("entries")?.index(current)?.field("url")?.as_str()?
+    } catch {
+        _ => ""
+    }
+}
+
+/// Signs the browser out of everything.
+pub fn forget(mut c: Chrome) fails { Down } {
+    let _ = tab_call(mut c, "Network.clearBrowserCookies", "{}")?
+}

@@ -1,0 +1,164 @@
+/// The equalizer. Protected music cannot be touched inside the browser, so it
+/// is filtered on its way to the speakers: a PipeWire virtual output that
+/// Chrome is told to play into.
+namespace bloodtune
+
+const SINK: str = "bloodtune_eq"
+
+/// The centre of each band in hertz, and what the window calls it.
+const FREQS: [u64; 5] = [60, 230, 910, 3600, 14000]
+const BANDS: [str; 5] = ["60", "230", "910", "3.6k", "14k"]
+
+/// A running filter, if there is one.
+pub struct Equalizer {
+    filter: Vec<std.sys.IoChild> = Vec.new_linear<std.sys.IoChild>()
+}
+
+/// How much to turn the signal down for each decibel of the biggest boost, so a
+/// boosted band cannot run past full scale and distort.
+const QUIETER: [str; 13] = [
+    "1.0", "0.891", "0.794", "0.708", "0.631", "0.562", "0.501",
+    "0.447", "0.398", "0.355", "0.316", "0.282", "0.251",
+]
+
+pub fn headroom(gains: [i64; 5]) -> str {
+    let most = 0
+    for i in 0..5u64 { if gains[i] > most { most = gains[i] } }
+    QUIETER[most.to_u64()].clone()
+}
+
+/// The PipeWire setup for five peaking filters in a row, at `gains` decibels.
+pub fn eq_config(gains: [i64; 5]) -> str {
+    let nodes = "        { type = builtin name = pre label = linear control = { \"Mult\" = ${headroom(gains)} \"Add\" = 0.0 } }\n"
+    let links = "        { output = \"pre:Out\" input = \"b0:In\" }\n"
+    for i in 0..5u64 {
+        nodes.push("        { type = builtin name = b$i label = bq_peaking control = { \"Freq\" = ${FREQS[i]} \"Q\" = 1.0 \"Gain\" = ${gains[i]} } }\n")
+        if i > 0 { links.push("        { output = \"b${i - 1}:Out\" input = \"b$i:In\" }\n") }
+    }
+    """
+context.spa-libs = {
+  audio.convert.* = audioconvert/libspa-audioconvert
+  support.* = support/libspa-support
+}
+context.modules = [
+  { name = libpipewire-module-rt flags = [ ifexists nofail ] }
+  { name = libpipewire-module-protocol-native }
+  { name = libpipewire-module-client-node }
+  { name = libpipewire-module-adapter }
+  { name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Bloodtune Equalizer"
+      media.name = "Bloodtune Equalizer"
+      audio.channels = 2
+      audio.position = [ FL FR ]
+      filter.graph = {
+        nodes = [
+$nodes        ]
+        links = [
+$links        ]
+      }
+      capture.props = { node.name = "$SINK" media.class = Audio/Sink }
+      playback.props = { node.name = "${SINK}_out" node.passive = true }
+    }
+  }
+]
+"""
+}
+
+/// The argument `pw-cli` takes to change a running filter.
+pub fn eq_params(gains: [i64; 5]) -> str {
+    let list = " \"pre:Mult\" ${headroom(gains)}"
+    for i in 0..5u64 { list.push(" \"b$i:Gain\" ${gains[i]}.0") }
+    "{ params = [$list ] }"
+}
+
+/// Starts the filter. Fails when PipeWire's tools are not there.
+pub fn eq_start(mut eq: Equalizer, config: str, gains: [i64; 5]) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(config)?
+    std.sys.write_text("$config/equalizer.conf", eq_config(gains))?
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "command -v pw-cli >/dev/null && command -v pipewire >/dev/null")
+    let _ = std.sys.Process.run(cmd) catch { _ => fail std.sys.io(std.sys.IoKind.NotFound, "pipewire") }
+    let filter = std.sys.command("sh")
+    std.sys.arg(mut filter, "-c")
+    // `cat` ends when our end of the pipe does, so a crash takes the filter with it.
+    std.sys.arg(mut filter, "pipewire -c \"$$0\" >/dev/null 2>&1 & cat >/dev/null; kill $$!")
+    std.sys.arg(mut filter, "$config/equalizer.conf")
+    eq.filter.push_linear(std.sys.spawn_io(filter, std.sys.SpawnOptions.piped())?)
+}
+
+/// Moves the running filter's bands, and remembers them for next time.
+pub fn eq_apply(config: str, gains: [i64; 5]) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$config/equalizer.conf", eq_config(gains))?
+    std.sys.write_text("$config/equalizer", "${gains[0]} ${gains[1]} ${gains[2]} ${gains[3]} ${gains[4]}\n")?
+    let cmd = std.sys.command("pw-cli")
+    std.sys.arg(mut cmd, "set-param")
+    std.sys.arg(mut cmd, SINK)
+    std.sys.arg(mut cmd, "Props")
+    std.sys.arg(mut cmd, eq_params(gains))
+    let _ = std.sys.Process.run(cmd) catch { _ => fail std.sys.io(std.sys.IoKind.NotFound, "pw-cli") }
+}
+
+/// Whether anything is playing into the filter, going by `pw-link -l`.
+pub fn eq_fed(links: str) -> bool {
+    let ours = false
+    for line in links.lines() {
+        if !line.starts_with(" ") { ours = line.starts_with("$SINK:playback") }
+        if ours && line.contains("|<-") { return true }
+    }
+    false
+}
+
+/// Asks PipeWire whether the music is reaching the filter.
+pub fn eq_check() -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("pw-link")
+    std.sys.arg(mut cmd, "-l")
+    let out = std.sys.Process.run(cmd) catch { _ => return "Can't ask PipeWire whether it is connected." }
+    if eq_fed(out.stdout) {
+        "Connected: your music is going through it."
+    } else {
+        "Not connected. Press play; if this stays, restart the app."
+    }
+}
+
+/// The saved bands, flat where there is nothing sensible.
+pub fn eq_saved(text: str) -> [i64; 5] {
+    let gains: [i64; 5] = [0, 0, 0, 0, 0]
+    let words = text.trim().split(" ")
+    for i in 0..5u64 {
+        if i >= words.len() { break }
+        let n = std.num.parse_i64(words[i]) catch { _ => 0 }
+        gains[i] = if n > 12 { 12 } else if n < -12 { -12 } else { n }
+    }
+    gains
+}
+
+pub fn eq_shut(move eq: Equalizer) needs { std.sys.Process } {
+    let Equalizer { filter, .. } = move eq
+    filter.drain_with { move child => child.abort() }
+}
+
+test "the saved bands stay within range" {
+    let gains = eq_saved("3 -40 x 12\n")
+    assert gains[0] == 3 && gains[1] == -12 && gains[2] == 0 && gains[3] == 12 && gains[4] == 0
+}
+
+test "the filter has five bands in a row" {
+    let text = eq_config([1, 0, 0, 0, -2])
+    assert text.contains("\"Freq\" = 14000 \"Q\" = 1.0 \"Gain\" = -2")
+    assert text.contains("output = \"b3:Out\" input = \"b4:In\"")
+    assert eq_params([1, 0, 0, 0, -2]).contains("\"b4:Gain\" -2.0")
+}
+
+test "knows when the music reaches the filter" {
+    assert eq_fed("bloodtune_eq:playback_FL\n  |<- Google Chrome:output_FL\n")
+    assert !eq_fed("speakers:playback_FL\n  |<- bloodtune_eq_out:output_FL\nbloodtune_eq:playback_FL\n")
+}
+
+test "a boost leaves room so it cannot clip" {
+    assert headroom([0, 0, 0, 0, 0]) == "1.0"
+    assert headroom([-6, 0, 0, 0, -2]) == "1.0"
+    assert headroom([8, 4, 0, 0, 0]) == "0.398"
+    assert eq_params([12, 0, 0, 0, 0]).contains("\"pre:Mult\" 0.251")
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bloodtune jam</title>
+<style>
+  body { margin: 0; padding: 20px; font-family: system-ui, sans-serif; color: #fff; background: #1d1a27; }
+  input, button { font: inherit; color: inherit; border: 1px solid #ffffff33; background: #ffffff14; border-radius: 14px; padding: 12px 14px; }
+  form { display: flex; gap: 8px; } input { flex: 1; min-width: 0; }
+  li { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin: 8px 0; padding: 10px 12px; border: 1px solid #ffffff22; border-radius: 14px; }
+  ul { list-style: none; padding: 0; } small { display: block; opacity: .6; } p { opacity: .7; }
+</style>
+<h2>Join the jam</h2>
+<form><input id="term" placeholder="Search for a song" autocomplete="off"><button>Search</button></form>
+<p id="note"></p>
+<ul id="list"></ul>
+<script>
+  const code = new URLSearchParams(location.search).get("k")
+  const $ = (id) => document.getElementById(id)
+  const added = new Set()
+  const ask = async (cmd, arg = "") => {
+    const res = await fetch(`/api?k=${encodeURIComponent(code)}&cmd=${cmd}&arg=${encodeURIComponent(arg)}`)
+    if (!res.ok) throw new Error(await res.text())
+    return res.json()
+  }
+  const show = (state) => {
+    $("note").textContent = state.busy ? "Searching..." : state.now ? "Now playing: " + state.now : ""
+    $("list").replaceChildren(...state.results.map((song) => {
+      const li = document.createElement("li"), words = document.createElement("span")
+      const artist = document.createElement("small"), button = document.createElement("button")
+      words.textContent = song.title
+      artist.textContent = song.artist
+      words.append(artist)
+      button.textContent = added.has(song.id) ? "Added" : "Add"
+      button.disabled = added.has(song.id)
+      button.onclick = () => { added.add(song.id); run("add", song.id) }
+      li.append(words, button)
+      return li
+    }))
+  }
+  const run = (cmd, arg) => ask(cmd, arg).then(show).catch((e) => { $("note").textContent = e.message })
+  document.querySelector("form").onsubmit = (e) => { e.preventDefault(); run("search", $("term").value) }
+  setInterval(() => run("state"), 2000)
+</script>

@@ -1,0 +1,356 @@
+// Runs inside open.spotify.com and speaks the same commands as apple.js, using
+// Spotify's Web API. The tab's own web player is the device that makes sound.
+(() => {
+  if (window.__bloodtune) return
+  const { art, wantArt, wantBackdrop } = window.__btArt
+  const at = window.__btSpotify || {
+    api: "https://api.spotify.com/v1",
+    authorize: "https://accounts.spotify.com/authorize",
+    token: "https://accounts.spotify.com/api/token",
+  }
+  const REDIRECT = "http://127.0.0.1:8788/callback"
+  const SCOPES = "user-read-playback-state user-modify-playback-state user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-top-read"
+
+  const state = { results: [], playlists: [], favorites: [], favoritesLabel: "", picks: [], charts: [], discovered: false, found: [], listing: [], shown: null, artists: [], albums: [], artist: null, copy: "", error: "", busy: false, loaded: false, player: null, seen: 0, connecting: false }
+  const saved = new Set()
+  const stored = () => JSON.parse(localStorage.getItem("bloodtune") || "{}")
+  const store = (more) => localStorage.setItem("bloodtune", JSON.stringify({ ...stored(), ...more }))
+  let access = { token: "", until: 0 }
+
+  const trade = async (form) => {
+    const res = await fetch(at.token, { method: "POST", body: new URLSearchParams(form) })
+    if (!res.ok) throw new Error("Spotify refused the sign-in")
+    const got = await res.json()
+    access = { token: got.access_token, until: Date.now() + (got.expires_in - 60) * 1000 }
+    if (got.refresh_token) store({ refresh: got.refresh_token })
+  }
+
+  // Sends the tab to Spotify's sign-in page (PKCE, so there is no secret).
+  const connect = async (client) => {
+    if (stored().refresh && stored().client === client && stored().scope === SCOPES) return
+    const text = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "")
+    const verifier = text(crypto.getRandomValues(new Uint8Array(48)))
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
+    store({ client, verifier, refresh: "", scope: SCOPES })
+    location.assign(at.authorize + "?" + new URLSearchParams({
+      response_type: "code", client_id: client, scope: SCOPES, redirect_uri: REDIRECT,
+      code_challenge_method: "S256", code_challenge: text(new Uint8Array(hash)),
+    }))
+  }
+
+  const finish = async (code) => {
+    if (state.connecting || stored().refresh) return
+    state.connecting = true
+    try {
+      await trade({ grant_type: "authorization_code", code, redirect_uri: REDIRECT,
+        client_id: stored().client, code_verifier: stored().verifier })
+    } catch (e) { state.error = e.message }
+    state.connecting = false
+  }
+
+  const api = async (method, path, params, body) => {
+    if (Date.now() > access.until)
+      await trade({ grant_type: "refresh_token", refresh_token: stored().refresh, client_id: stored().client })
+    const query = params ? "?" + new URLSearchParams(params) : ""
+    const res = await fetch(at.api + path + query, {
+      method, headers: { Authorization: "Bearer " + access.token }, body: body && JSON.stringify(body),
+    })
+    if (res.status === 403) throw new Error("Spotify needs Premium for this")
+    if (res.status === 429) throw new Error("Spotify says slow down")
+    if (!res.ok) throw new Error("Spotify error " + res.status)
+    const text = await res.text()
+    try { return text ? JSON.parse(text) : null } catch { return null }
+  }
+
+  const run = async (work) => {
+    state.busy = true
+    state.error = ""
+    try { await work() } catch (e) { state.error = String(e?.message || e) }
+    state.busy = false
+    state.seen = 0
+  }
+
+  const picture = (track, wide) => {
+    const images = track?.album?.images || []
+    return (images.find((i) => i.width && i.width <= wide) || images[0])?.url || ""
+  }
+  const songs = (tracks) => tracks.filter(Boolean).map((t) => ({
+    id: t.id, title: t.name, artist: t.artists.map((a) => a.name).join(", "),
+    art: picture(t, 300), seconds: Math.round(t.duration_ms / 1000),
+  }))
+  const find = async (term, limit) =>
+    songs((await api("GET", "/search", { q: term, type: "track", limit })).tracks.items)
+
+  // The web player in this tab, or whatever is already playing.
+  const device = async () => {
+    const { devices } = await api("GET", "/me/player/devices")
+    // A Spotify app open on this computer sounds as good as or better than the
+    // web player, so it comes first.
+    const web = (d) => /web player/i.test(d.name)
+    const pick = devices.find((d) => d.type === "Computer" && !web(d)) || devices.find(web) ||
+      devices.find((d) => d.is_active) || devices[0]
+    if (!pick) throw new Error("Press play once in the Spotify window, then try again")
+    return pick.id
+  }
+  const start = async (ids, position, ms = 0) => api("PUT", "/me/player/play", { device_id: await device() },
+    { uris: ids.map((id) => "spotify:track:" + id), offset: { position }, position_ms: ms })
+
+  const poll = () => {
+    if (!stored().refresh || Date.now() - state.seen < 2000) return
+    state.seen = Date.now()
+    api("GET", "/me/player").then((p) => { state.player = p && { ...p, read: Date.now() } })
+      .catch((e) => { state.error = e.message })
+  }
+
+  let shuffle = false
+  const { base, keep, shuffled } = window.__btOrder
+
+  const reorder = async () => {
+    const list = base(state.results)
+    if (!list.length) return
+    const p = state.player
+    const current = (s) => s.id === p?.item?.id || s.id === p?.item?.linked_from?.id
+    const at = list.findIndex(current)
+    state.results = keep(list, shuffle ? shuffled(list, Math.max(0, at)) : list)
+    if (at < 0) return
+    const position = p.progress_ms + (p.is_playing ? Date.now() - p.read : 0)
+    await start(state.results.map((s) => s.id), state.results.findIndex(current), Math.floor(position))
+    if (!p.is_playing) await api("PUT", "/me/player/pause")
+  }
+
+  const named = (list) => list.filter(Boolean).map((a) => ({ id: a.id, name: a.name, art: a.images?.at(-1)?.url || "" }))
+
+  // Spotify no longer lists an artist's top songs to new apps, so their songs
+  // come from a search for their name, up to 100.
+  const showArtist = async (who) => {
+    state.artist = named([who])[0]
+    state.albums = []
+    state.listing = []
+    state.shown = null
+    const albums = await api("GET", "/artists/" + who.id + "/albums", { include_groups: "album,single", limit: 10 })
+    state.albums = named(albums.items)
+    const tracks = []
+    for (let offset = 0; offset < 100; offset += 10) {
+      const got = await api("GET", "/search", { q: 'artist:"' + who.name + '"', type: "track", limit: 10, offset })
+      tracks.push(...got.tracks.items.filter((t) => t.artists.some((a) => a.id === who.id)))
+      state.listing = songs(tracks)
+      if (!got.tracks.next) break
+    }
+  }
+
+  // The playlist or album whose page is being filled.
+  const show = (id, among) => {
+    const it = among.find((p) => String(p.id) === String(id))
+    state.shown = it ? { name: it.name, art: it.art } : null
+    state.listing = []
+  }
+
+  // Typing starts a search each time it pauses; only the newest may answer.
+  let searches = 0
+
+  const commands = {
+    search: (term) => run(async () => {
+      const mine = ++searches
+      const got = await api("GET", "/search", { q: term, type: "track,artist", limit: 10 })
+      if (mine !== searches) return
+      state.found = songs(got.tracks.items)
+      state.artists = named((got.artists?.items || []).slice(0, 3))
+    }),
+    artist: (id) => run(async () => showArtist(await api("GET", "/artists/" + encodeURIComponent(id)))),
+    artistNamed: (name) => run(async () => {
+      const got = await api("GET", "/search", { q: name.split(", ")[0], type: "artist", limit: 1 })
+      const found = got.artists?.items?.[0]
+      if (!found) throw new Error("No artist page for " + name)
+      await showArtist(found)
+    }),
+    discover: () => {
+      if (state.discovered) return
+      state.discovered = true
+      run(async () => {
+        const fresh = await api("GET", "/search", { q: "tag:new", type: "album", limit: 9 })
+        state.picks = named(fresh.albums.items)
+        const top = await api("GET", "/me/top/tracks", { limit: 20 })
+        state.charts = songs(top.items)
+      })
+    },
+    pick: (id) => run(async () => {
+      show(id, state.picks)
+      const album = await api("GET", "/albums/" + encodeURIComponent(id))
+      state.listing = songs(album.tracks.items.map((t) => ({ ...t, album })))
+    }),
+    album: (id) => run(async () => {
+      show(id, state.albums)
+      const album = await api("GET", "/albums/" + encodeURIComponent(id))
+      state.listing = songs(album.tracks.items.map((t) => ({ ...t, album })))
+    }),
+    library: () => run(async () => {
+      const got = await api("GET", "/me/tracks", { limit: 50 })
+      state.results = songs(got.items.map((i) => i.track))
+    }),
+    play: (index) => run(() => {
+      let first = Number(index)
+      if (shuffle) {
+        const list = state.results
+        state.results = keep(base(list), shuffled(list, first))
+        first = 0
+      }
+      return start(state.results.map((s) => s.id), first)
+    }),
+    toggle: () => run(async () => {
+      if (state.player?.is_playing) return api("PUT", "/me/player/pause")
+      return api("PUT", "/me/player/play", { device_id: await device() })
+    }),
+    next: () => run(() => api("POST", "/me/player/next")),
+    previous: () => run(() => api("POST", "/me/player/previous")),
+    seek: (second) => run(() => api("PUT", "/me/player/seek", { position_ms: Number(second) * 1000 })),
+    volume: (percent) => run(() => api("PUT", "/me/player/volume", { volume_percent: percent })),
+    shuffle: () => run(async () => {
+      shuffle = !shuffle
+      // Ordered here, so the list shows it; Spotify's own shuffle stays off.
+      if (state.player?.shuffle_state) await api("PUT", "/me/player/shuffle", { state: false })
+      await reorder()
+    }),
+    repeat: () => run(() => api("PUT", "/me/player/repeat", {
+      state: { off: "context", context: "track", track: "off" }[state.player?.repeat_state || "off"],
+    })),
+    clear: () => { state.results = [] },
+    save: () => run(async () => {
+      const item = state.player?.item
+      if (!item) return
+      await api("PUT", "/me/library", { uris: "spotify:track:" + item.id })
+      saved.add(item.id)
+    }),
+    share: () => run(() => {
+      const url = state.player?.item?.external_urls?.spotify
+      if (!url) throw new Error("No link for this song")
+      state.copy = url
+    }),
+    playlists: () => run(async () => {
+      const got = await api("GET", "/me/playlists", { limit: 50 })
+      state.playlists = got.items.filter(Boolean).map((p) => ({ id: p.id, name: p.name, art: p.images?.at(-1)?.url || "" }))
+      try {
+        const top = await api("GET", "/me/top/tracks", { limit: 25 })
+        state.favorites = songs(top.items)
+        state.favoritesLabel = "Your top songs"
+      } catch (e) {
+        state.favorites = []
+      }
+    }),
+    open: (id) => run(async () => {
+      show(id, state.playlists)
+      const tracks = []
+      for (let offset = 0; offset < 500; offset += 50) {
+        const got = await api("GET", "/playlists/" + encodeURIComponent(id) + "/items", { limit: 50, offset })
+        // Spotify renamed `track` to `item` here; accept either.
+        tracks.push(...got.items.map((i) => i.item || i.track).filter((t) => t?.album))
+        if (!got.next) break
+      }
+      state.listing = songs(tracks)
+    }),
+  }
+
+  // A song picked on a page brings its whole list into the queue.
+  commands.playFound = (index) => {
+    state.results = [...state.found]
+    commands.play(index)
+  }
+  commands.playFavorite = (index) => {
+    state.results = [...state.favorites]
+    commands.play(index)
+  }
+  commands.playChart = (index) => {
+    state.results = [...state.charts]
+    commands.play(index)
+  }
+  commands.playListed = (index) => {
+    state.results = [...state.listing]
+    commands.play(index)
+  }
+
+  const row = (s, i) => ({
+    id: s.id, title: s.title, artist: s.artist, art: i < 150 ? wantArt(s.art, 96) : "", seconds: s.seconds,
+  })
+
+  window.__bloodtune = (command, argument) => {
+    const signedIn = !!stored().refresh
+    if (command === "connect") connect(argument).catch((e) => { state.error = e.message })
+    else if (command === "code") finish(argument)
+    else if (signedIn && commands[command]) commands[command](argument)
+    if (signedIn) poll()
+    if (signedIn && !state.loaded && !state.busy) {
+      state.loaded = true
+      if (!state.results.length) commands.library()
+    }
+    const p = state.player, item = p?.item
+    const duration = Math.floor((item?.duration_ms || 0) / 1000)
+    const moved = p?.is_playing ? Date.now() - p.read : 0
+    const cover = picture(item, 640)
+    return JSON.stringify({
+      ready: true,
+      signed_in: signedIn,
+      playing: !!p?.is_playing,
+      busy: state.busy,
+      error: state.error,
+      title: item?.name || "",
+      artist: item?.artists.map((a) => a.name).join(", ") || "",
+      cover: wantArt(cover, 480),
+      backdrop: wantBackdrop(cover),
+      position: Math.min(duration, Math.floor(((p?.progress_ms || 0) + moved) / 1000)),
+      duration,
+      results: state.results.map((s) => ({
+        id: s.id, title: s.title, artist: s.artist, art: wantArt(s.art, 144), seconds: s.seconds,
+      })),
+      found: state.found.map(row),
+      listing: state.listing.map(row),
+      picks_label: "New releases",
+      charts_label: "Your top songs",
+      listing_name: state.shown?.name || "",
+      picks: state.picks.map((p) => ({ id: p.id, name: p.name, art: wantArt(p.art, 192) })),
+      charts: state.charts.map(row),
+      favorites: state.favorites.map(row),
+      favorites_label: state.favoritesLabel,
+      listing_art: state.shown ? wantArt(state.shown.art, 192) : "",
+      artists: state.artists.map((a) => ({ id: a.id, name: a.name, art: wantArt(a.art, 96) })),
+      albums: state.albums.map((a) => ({ id: a.id, name: a.name, art: wantArt(a.art, 192) })),
+      artist_name: state.artist?.name || "",
+      artist_art: state.artist ? wantArt(state.artist.art, 192) : "",
+      playlists: state.playlists.map((p) => ({ id: p.id, name: p.name, art: wantArt(p.art, 96) })),
+      copy: ((c) => { state.copy = ""; return c })(state.copy),
+      images: art.ready.splice(0, 12),
+      shuffle,
+      repeat: { off: 0, track: 1, context: 2 }[p?.repeat_state] || 0,
+      saved: saved.has(item?.id),
+      volume: p?.device?.volume_percent ?? 100,
+      jam_added: jam.added,
+      lyrics: [],
+      lyrics_note: "Spotify doesn't share lyrics with apps",
+    })
+  }
+
+  // Guests of a jam have their own search results, and may only add from them.
+  const jam = { results: [], busy: false, added: 0 }
+  const jamCommands = {
+    search: async (term) => {
+      jam.busy = true
+      try { jam.results = await find(term, 10) } finally { jam.busy = false }
+    },
+    add: async (id) => {
+      const song = jam.results.find((s) => s.id === id)
+      if (!song) return
+      if (state.player?.item) await api("POST", "/me/player/queue", { uri: "spotify:track:" + id })
+      else await start([id], 0)
+      if (!state.results.some((s) => s.id === id)) state.results.push(song)
+      jam.added++
+    },
+  }
+  window.__bloodtuneJam = (command, argument) => {
+    if (stored().refresh && jamCommands[command])
+      jamCommands[command](argument).catch((e) => { state.error = e.message })
+    const item = state.player?.item
+    return JSON.stringify({
+      busy: jam.busy,
+      now: item ? item.name + " - " + item.artists.map((a) => a.name).join(", ") : "",
+      results: jam.results.map((s) => ({ id: s.id, title: s.title, artist: s.artist })),
+    })
+  }
+})()

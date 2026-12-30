@@ -196,7 +196,7 @@
     }
   }
 
-  const { makePages, section } = window.__btPages
+  const { makePages, section, monster } = window.__btPages
   const pages = makePages()
   const names = (list) => (list || []).map((a) => a.name).join(", ")
   const image = (x) => x?.images?.[0]?.url || ""
@@ -216,7 +216,10 @@
   // Spotify gives apps no stations, so these are made here: songs by an artist, or
   // of a genre, in no order.
   const artistStation = (a) => ({ ...artistCard(a), key: "stations:artist:" + a.name, by: "Radio Station", label: "Featuring " + a.name })
-  const genreStation = (genre, art) => ({ key: "stations:genre:" + genre, name: capital(genre), by: "Radio Station", art })
+  const genreStation = (genre) => ({ key: "stations:genre:" + genre, name: capital(genre), by: "Radio Station", ...monster(genre) })
+  // Moods, and what Spotify files their songs under.
+  const MOODS = { "Chill": "chill", "Feel Good": "happy", "Energy": "work-out", "Heartbreak": "emo", "Feeling Blue": "sad", "Relax": "ambient", "Focus": "study", "Party": "party", "Sleep": "sleep", "Love": "romance" }
+  const moodStation = (mood) => ({ key: "stations:mood:" + mood, name: mood, by: "Radio Station", ...monster(mood) })
   const capital = (text) => text.replace(/(^|[\s-])\S/g, (c) => c.toUpperCase())
   const albumsOf = (tracks) => tracks.map((t) => t?.album).filter(Boolean)
 
@@ -246,6 +249,10 @@
     const others = byGenre.flat().filter((t) => !heard.has(t.id) && !t.artists.some((a) => known.has(a.id)))
     const strangers = genres.length ? (await part(() => search('genre:"' + genres[0] + '"', "artist"))).filter((a) => !known.has(a.id)) : []
 
+    // Only the moods it has songs for.
+    const moods = await Promise.all(Object.keys(MOODS).map((mood) => part(async () =>
+      (await search('genre:"' + MOODS[mood] + '"', "track")).length >= 5 ? moodStation(mood) : null, null)))
+
     const picks = []
     const best = [artists.slice(0, 2).map((a) => ({ ...artistStation(a), name: a.name + " Station" })), from.map((l) => albumCard(l[0])), lists.slice(0, 3).map(playlistCard),
       fresh.slice(0, 2).map((a) => albumCard(a)), albumsOf(newer).slice(0, 2).map((a) => albumCard(a))]
@@ -258,8 +265,9 @@
       more(0),
       section("Your Playlists", "big", lists.map(playlistCard)),
       genreRow(0),
-      section("Stations for You", "small", stationsFor(artists, genres, byGenre)),
+      section("Stations for You", "small", stationsFor(genres)),
       section("Back In Rotation", "small", older.map(songCard)),
+      section("Find Your Mood", "small", moods.filter(Boolean)),
       section("New Releases for You", "small", fresh.map((a) => albumCard(a))),
       more(1), genreRow(1),
       section("Favorite Artists", "round", artists.map(artistStation)),
@@ -270,9 +278,9 @@
     pages.set("home", rows)
     if (failed && !pages.home.length) throw failed
   }
-  const stationsFor = (artists, genres, byGenre) => [
-    { key: "stations:mine:", name: "Your Station", by: "Radio Station", art: image(artists[0]) },
-    ...genres.map((g, n) => genreStation(g, picture(byGenre[n]?.[0], 640))),
+  const stationsFor = (genres) => [
+    { key: "stations:mine:", name: "Your Station", by: "Radio Station", ...monster("Your Station") },
+    ...genres.map(genreStation),
   ]
 
   const homeRow = (title) => pages.home.find((r) => r.title === title)
@@ -286,15 +294,16 @@
     ].filter(Boolean).map((r) => ({ ...r })))
   }
   const findRadio = async () => {
-    pages.set("radio", [homeRow("Stations for You"), homeRow("Favorite Artists")].filter(Boolean).map((r) => ({ ...r })))
+    pages.set("radio", [homeRow("Stations for You"), homeRow("Find Your Mood"), homeRow("Favorite Artists")].filter(Boolean).map((r) => ({ ...r })))
   }
 
-  // Songs for a station: `kind` is "mine", "artist" or "genre".
+  // Songs for a station: `kind` is "mine", "artist", "genre" or "mood".
   const stationSongs = async (kind, name) => {
     if (kind === "mine") {
       const got = await Promise.all(["short_term", "medium_term", "long_term"].map((time_range) => api("GET", "/me/top/tracks", { time_range, limit: 30 })))
       return songs(got.flatMap((g) => g.items))
     }
+    if (kind === "mood") [kind, name] = ["genre", MOODS[name] || name]
     const q = kind + ':"' + name.replace(/"/g, "") + '"'
     const got = await Promise.all([0, 10, 20, 30].map((offset) => api("GET", "/search", { q, type: "track", limit: 10, offset }).catch(() => null)))
     return songs(got.flatMap((g) => g?.tracks?.items || []))

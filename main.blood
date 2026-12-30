@@ -111,7 +111,11 @@ pub struct Snapshot {
 
 /// Some pictures and nothing else.
 @derive(std.Json)
-pub struct Gallery { images: Vec<Image> = [] }
+pub struct Gallery {
+    images: Vec<Image> = []
+    /// The monsters it has to be given first.
+    need: Vec<str> = []
+}
 
 pub enum Msg {
     Tick
@@ -396,7 +400,7 @@ fn Sites.script(sites: Sites, provider: Provider) -> str {
 }
 
 /// Sends `msg` to the page and takes its snapshot.
-pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
+pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) needs { std.sys.Fs } {
     if msg is .Query { text } {
         s.query = text.clone()
         return
@@ -601,7 +605,7 @@ fn browse_msg(mut s: State, msg: Msg) -> bool {
 }
 
 /// Asks for the pictures now in view, and takes those that are ready.
-fn fetch(mut s: State, mut chrome: Chrome) {
+fn fetch(mut s: State, mut chrome: Chrome) needs { std.sys.Fs } {
     let .Some(page) = page_of(s.screen) else {
         s.at.hungry = false
         return
@@ -617,8 +621,17 @@ fn fetch(mut s: State, mut chrome: Chrome) {
         // Some never come. Enough waiting, until the page moves again.
         s.at.dry = if got.images.is_empty() { s.at.dry + 1 } else { 0 }
         if s.at.dry > 60 { s.at.hungry = false }
+        for name in got.need {
+            // It goes into a path, so only what a monster can be called.
+            if name.contains("/") || name.contains(".") { continue }
+            let file = std.sys.Fs.read("assets/monsters/$name.jpg")?
+            let jpeg = ""
+            std.enc.push_base64(mut jpeg, file.view_of(), file.len(), .Standard)
+            let _ = evaluate(mut chrome, "", "window.__bloodtuneMonster(${std.json.encode(name)}, ${std.json.encode(jpeg)})")?
+        }
         for image in move got.images { s.page.images.push(move image) }
     } catch {
+        std.sys.IoError { .. } => s.at.dry += 1,
         Down { .. } | std.json.Bad { .. } => s.at.dry += 1,
     }
 }

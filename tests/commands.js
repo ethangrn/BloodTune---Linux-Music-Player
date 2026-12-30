@@ -30,8 +30,9 @@ async function run(service) {
   if (service === "apple") {
     const song = (id) => ({ id, type: "songs", attributes: { name: "Song " + id, artistName: "Artist", durationInMillis: 100000, previews: [{ url: "p" + id }], url: "u" + id } })
     const item = { id: "p.1", type: "playlists", attributes: { name: "Favorite Songs" } }
-    const api = async (p) => {
+    const api = async (p, o = {}) => {
       calls.push(p)
+      if (p.endsWith("/search") && o.types === "stations") return { data: { results: { stations: { data: ["Chill", "Feeling Blue"].map((name, i) => ({ id: "ra.q-m" + i, type: "stations", attributes: { name } })) } } } }
       if (p.endsWith("/search")) return { data: { results: { songs: { data: ids.map(song) }, artists: { data: [{ id: "9", attributes: { name: "Artist" } }] } } } }
       if (p.endsWith("/music-summaries")) {
         if (!replay) throw new Error("not eligible")
@@ -43,7 +44,7 @@ async function run(service) {
       if (p.endsWith("/similar-artists")) return { data: { data: [{ id: "9", attributes: { name: "Artist" } }, { id: "8", attributes: { name: "New One" } }] } }
       if (p.endsWith("/artists/8/view/top-songs")) return { data: { data: ["7", "6", "5"].map((id) => ({ ...song(id), attributes: { ...song(id).attributes, artistName: "New One" } })) } }
       if (p.endsWith("/us/artists")) return { data: { data: [{ id: "9", attributes: { name: "Artist" } }] } }
-      if (p.endsWith("/recommendations")) return { data: { data: [{ attributes: { title: { stringForDisplay: "Top Picks for You" } }, relationships: { contents: { data: [item] } } }, { attributes: { title: { stringForDisplay: "More Like Low Tide" } }, relationships: { contents: { data: [{ id: "77", type: "albums", attributes: { name: "Album", artistName: "Artist", contentRating: "explicit" } }, { id: "?" }] } } }, { attributes: { title: { stringForDisplay: "Nothing Here" } }, relationships: { contents: { data: [] } } }] } }
+      if (p.endsWith("/recommendations")) return { data: { data: [{ attributes: { title: { stringForDisplay: "Top Picks for You" } }, relationships: { contents: { data: [item, ...[["ra.u-1", "Sam\u2019s Station"], ["ra.q-2", "Discovery Station"], ["ra.q-3", "Something Else"], ["ra.12", "Nova & Similar Artists Station"], ["ra.13", "Low Tide Station"], ["ra.l", "Live One"]].map(([id, name]) => ({ id, type: "stations", attributes: { name, isLive: id === "ra.l" } }))] } } }, { attributes: { title: { stringForDisplay: "More Like Low Tide" } }, relationships: { contents: { data: [{ id: "77", type: "albums", attributes: { name: "Album", artistName: "Artist", contentRating: "explicit" } }, { id: "?" }] } } }, { attributes: { title: { stringForDisplay: "Nothing Here" } }, relationships: { contents: { data: [] } } }] } }
       if (p.endsWith("/charts")) return { data: { results: { albums: [{ name: "Top Albums", data: [{ id: "78", type: "albums", attributes: { name: "Big" } }] }] } } }
       if (p.endsWith("/lyrics")) return { data: { data: [{ attributes: { ttml: "<tt/>" } }] } }
       if (p.endsWith("/artists/9")) return { data: { data: [{ id: "9", attributes: { name: "Artist" } }] } }
@@ -70,7 +71,7 @@ async function run(service) {
       calls.push(method + " " + p)
       let body = null
       if (p === "/api/token") body = { access_token: "a", expires_in: 3600 }
-      else if (p === "/search" && /^genre/.test(u.searchParams.get("q"))) body = { tracks: { items: ["7", "6", "5"].map((i) => ({ ...track(i), artists: [{ id: "8", name: "New One" }], album: { id: "a" + i, name: "Album " + i, images: [] } })) }, artists: { items: [{ id: "8", name: "New One" }] } }
+      else if (p === "/search" && /^genre/.test(u.searchParams.get("q"))) body = { tracks: { items: ["7", "6", "5", "71", "72"].map((i) => ({ ...track(i), artists: [{ id: "8", name: "New One" }], album: { id: "a" + i, name: "Album " + i, images: [] } })) }, artists: { items: [{ id: "8", name: "New One" }] } }
       else if (p === "/me/player/recently-played") body = { items: ids.map((i) => ({ track: { ...track(i), album: { id: "al", name: "Album", images: [] } } })) }
       else if (p === "/search") body = { tracks: { items: ids.map(track) }, artists: { items: [{ id: "9", name: "Artist" }] }, albums: { items: [{ id: "al", name: "Album" }] } }
       else if (p === "/me/tracks") body = { items: ids.map((i) => ({ track: track(i) })) }
@@ -132,6 +133,13 @@ async function run(service) {
     expect(pages.home[0].title === "Top Picks for You" && pages.home[0].kind === "big" && row("Low Tide").over === "More Like" && row("Low Tide").cards.length === 1 && row("Low Tide").cards[0].explicit, "Apple's rows, in Apple's order")
     expect(row("Artists You Might Like").cards[0].name === "New One" && row("Songs You Might Like").cards.map((c) => c.key).join() === "songs:7,songs:6", "only artists not already played are suggested")
   }
+  const face = (title, name) => row(title)?.cards.find((c) => c.name === name)?.art
+  expect(face("Find Your Mood", "Chill") === "monster:chill" && face("Find Your Mood", "Feeling Blue") === "monster:feeling-blue", "moods have monsters")
+  if (service === "apple") {
+    expect(row("Find Your Mood").cards.length === 2, "only the moods Apple has are shown")
+    expect(face("Top Picks for You", "Sam\u2019s Station") === "monster:your-station" && face("Top Picks for You", "Discovery Station") === "monster:discovery-station" && /^monster:(vinyl|cactus)$/.test(face("Top Picks for You", "Something Else")), "so do stations with no artist")
+    expect(["Nova & Similar Artists Station", "Low Tide Station", "Live One"].every((n) => !/^monster/.test(face("Top Picks for You", n))), "but an artist's, a song's and live radio keep their picture")
+  } else expect(face("Stations for You", "Your Station") === "monster:your-station" && /^monster:/.test(face("Stations for You", "Pop")) && !/^monster/.test(row("Favorite Artists").cards[0].art), "so do stations with no artist, but not an artist's")
   await send("playCard", row("Songs You Might Like").cards[1].key); await wait(service === "spotify" ? 2100 : 0); snap(); await wait(40)
   expect(snap().title === row("Songs You Might Like").cards[1].name, "a song card plays")
   await send("fresh"); await send("radio"); await wait(60); snap()
@@ -141,7 +149,7 @@ async function run(service) {
     await send("pick", "library-albums:l.1"); expect(calls.at(-1) === "/v1/me/library/albums/l.1/tracks", "an album of your own opens")
     await send("pick", "albums:77")
   } else {
-    for (const id of ["mine", "artist:Artist", "genre:pop"]) { s = await send("station", id); expect(s.results.length === 3, "a station of " + id) }
+    for (const id of ["mine", "artist:Artist", "genre:pop", "mood:Chill"]) { s = await send("station", id); expect(s.results.length >= 3, "a station of " + id) }
     s = await send("pick", "albums:al"); expect(s.listing.length === 3, "a card opens")
   }
   await send("playChart", 0)

@@ -12,6 +12,7 @@ update on their side can break it.
 ## Features
 
 - Home, New and Radio: rows of big and small cards to swipe through, filled with your own picks, mixes, stations, recently played, new releases, and artists and songs you might like
+- Hand-drawn style monster covers for mood stations and stations with no artist
 - A see-through glass bar with the player and the tabs, which folds into one line as you scroll down
 - Player, queue, search with suggestions, playlists, artist pages
 - Your top songs on the Search tab: from Apple Music Replay or Spotify, or else counted by BloodTune as you listen
@@ -56,7 +57,7 @@ BloodTune's sign-in screen.
 
 Spotify keeps its own Home, stations and lyrics from other apps. BloodTune builds
 Home from what you play and your playlists, makes its own stations from your
-favorite artists and genres, and gets lyrics from [LRCLIB](https://lrclib.net), a
+favorite artists, genres and moods, and gets lyrics from [LRCLIB](https://lrclib.net), a
 free public library, which is sent the name, artist, album and length of the song.
 Moving covers are not available with Spotify. If Recently Played is missing,
 sign out and in again.

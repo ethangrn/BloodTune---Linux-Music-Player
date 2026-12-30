@@ -50,6 +50,29 @@
     return { over: parts ? parts[1] : "", title: parts ? parts[2] : title || "", kind, cards }
   }
 
+  // ---- monsters, the covers of stations with no artist to show. The app holds
+  // the pictures, and hands one over when it is first wanted.
+  const MONSTERS = {
+    "chill": "19b3a6", "feel-good": "ffd21f", "energy": "ffb400", "heartbreak": "7a1f56", "feeling-blue": "8ec9f7",
+    "relax": "7ccf5a", "focus": "5a3be0", "love": "ff86b8", "party": "7a2be0", "sleep": "25348f", "workout": "ff8a3c",
+    "motivation": "16b0f0", "your-station": "ff3f74", "discovery-station": "ff8a1f", "vinyl": "2fc46a", "cactus": "ff5a5a",
+  }
+  const KNOWN = [
+    [/^discovery\b/, "discovery-station"], [/^your station$|['\u2019]s? station$/, "your-station"],
+    [/\b(chill|calm)/, "chill"], [/\b(feel(ing)? good|happy|good vibes)\b/, "feel-good"], [/\b(energy|energi[sz]ing|hype)\b/, "energy"],
+    [/\b(heartbreak|breakup)\b/, "heartbreak"], [/\b(blue|sad|melancholy)\b/, "feeling-blue"], [/\b(relax(ing)?|unwind|wellbeing|meditation)\b/, "relax"],
+    [/\b(focus|study|concentration)\b/, "focus"], [/\b(love|romance|romantic)\b/, "love"], [/\b(party|dance floor)\b/, "party"],
+    [/\b(sleep|bedtime)\b/, "sleep"], [/\b(work-?out|fitness|gym|running)\b/, "workout"], [/\b(motivation|commute|boost)\b/, "motivation"],
+  ]
+  // The one for a station's name; for a name that says nothing, always the same spare.
+  const monster = (name) => {
+    const said = String(name || "").toLowerCase().trim()
+    const sum = [...said].reduce((n, c) => n + c.codePointAt(0), 0)
+    const which = KNOWN.find(([words]) => words.test(said))?.[1] || ["vinyl", "cactus"][sum % 2]
+    const mood = KNOWN.find(([words]) => words.exec(said)?.[0] === said.replace(/ station$/, ""))
+    return { art: "monster:" + which, tint: MONSTERS[which], mood: !!mood }
+  }
+
   // ---- pictures, asked for by name as their cards come into view:
   // "tall", "tile", "round" or "haze", then the tint, then the address.
   const rounded = (g, w, h, r) => {
@@ -122,34 +145,54 @@
       g.drawImage(img, 8, 8, 32, 32)
     }],
   }
+  const drawn = (key, img) => {
+    const [kind, tint] = key.split(" ")
+    const [width, height, paint] = paints[kind]
+    const c = document.createElement("canvas")
+    c.width = width
+    c.height = height
+    const g = c.getContext("2d")
+    paint(g, img, "#" + tint, width, height)
+    art.ready.push({ key, size: width, height, pixels: toPixels(g, width, height) })
+  }
+  const monsters = new Map()
+  // Not as an address, which the service's page may not be allowed to load.
+  window.__bloodtuneMonster = (name, jpeg) => {
+    const bytes = Uint8Array.from(atob(jpeg), (c) => c.charCodeAt(0))
+    monsters.set(name, createImageBitmap(new Blob([bytes], { type: "image/jpeg" })))
+    return ""
+  }
   const want = (keys) => {
+    const need = new Set()
     for (const key of keys) {
       const [kind, tint, ...rest] = key.split(" ")
       const url = rest.join(" ")
       if (!paints[kind] || art.seen.has(key)) continue
+      if (url.startsWith("monster:")) {
+        const name = url.slice(8)
+        if (!monsters.has(name)) need.add(name)
+        else {
+          art.seen.add(key)
+          monsters.get(name).then((img) => drawn(key, img)).catch(() => {})
+        }
+        continue
+      }
       art.seen.add(key)
-      const [width, height, paint] = paints[kind]
       const img = new Image()
       img.crossOrigin = "anonymous"
-      img.onload = () => {
-        const c = document.createElement("canvas")
-        c.width = width
-        c.height = height
-        const g = c.getContext("2d")
-        paint(g, img, "#" + tint, width, height)
-        art.ready.push({ key, size: width, height, pixels: toPixels(g, width, height) })
-      }
+      img.onload = () => drawn(key, img)
       // One that won't load stays a plain tile, rather than being asked for for ever.
       img.src = url
     }
+    return [...need]
   }
   window.__bloodtuneArt = (keys) => {
-    want(JSON.parse(keys))
+    const need = want(JSON.parse(keys))
     // A megabyte or so at a time, so that the window never waits long.
     let room = 1500000, n = 0
     while (n < art.ready.length && room > 0) room -= art.ready[n++].pixels.length
-    return JSON.stringify({ images: art.ready.splice(0, n) })
+    return JSON.stringify({ images: art.ready.splice(0, n), need })
   }
 
-  window.__btPages = { makePages, section }
+  window.__btPages = { makePages, section, monster }
 })()

@@ -145,7 +145,7 @@
     return got
   }
 
-  const { makePages, section } = window.__btPages
+  const { makePages, section, monster } = window.__btPages
   const pages = makePages()
 
   // One thing Apple recommends, as a card. What it can't show or play is left out.
@@ -156,6 +156,10 @@
     const age = (Date.now() - Date.parse(a.releaseDate)) / 86400000
     const words = a.plainEditorialNotes || a.editorialNotes || a.description || {}
     const like = /^(.+) & similar/i.exec(a.name)
+    // Stations from an artist or a song have plain numbers, and keep their picture;
+    // so does live radio. The rest get a monster.
+    const made = type === "stations" && !like && !a.isLive ? monster(a.name) : null
+    const face = made && (made.mood || !/^ra\.\d+$/.test(i.id)) ? made : null
     const label = i.meta?.reason?.stringForDisplay ||
       (type === "stations" ? (like ? "Featuring " + like[1] : "Made for You")
         : type === "playlists" ? (a.playlistType === "personal-mix" ? "Made for You" : "Our Playlist for You")
@@ -164,7 +168,7 @@
       key: i.type + ":" + i.id, name: a.name, label,
       by: { stations: "Radio Station", artists: "Artist", playlists: a.curatorName || "Playlist" }[type] || a.artistName || "",
       note: type === "albums" || type === "songs" ? a.artistName : a.artistNames ? a.artistNames + ", and more" : String(words.short || words.standard || "").replace(/<[^>]*>/g, ""),
-      art: artUrl(a.artwork?.url, 480), tint: a.artwork?.bgColor, explicit: a.contentRating === "explicit",
+      art: face?.art || artUrl(a.artwork?.url, 480), tint: face?.tint || a.artwork?.bgColor, explicit: a.contentRating === "explicit",
       song: type === "songs" ? songs([i])[0] : null,
     }
   }
@@ -214,6 +218,14 @@
     if (!has(/recently played/i)) {
       const recent = cardsOf((await part(() => get("/v1/me/recent/played", { limit: 10 })))?.data)
       if (recent.length) rows.splice(/^top picks/i.test(rows[0]?.title) ? 1 : 0, 0, section("Recently Played", "small", recent))
+    }
+    if (!has(/mood/i)) {
+      const moods = await Promise.all(["Chill", "Feel Good", "Energy", "Heartbreak", "Feeling Blue", "Relax"].map((mood) => part(async () => {
+        const found = (await get(catalog + "/search", { term: mood + " station", types: "stations", limit: 5 })).results?.stations?.data || []
+        return cardOf(found.find((s) => s.attributes?.name.toLowerCase().replace(/ station$/, "") === mood.toLowerCase()))
+      })))
+      const at = rows.findIndex((r) => /^new releases/i.test(r.title))
+      if (moods.some(Boolean)) rows.splice(at < 0 ? rows.length : at, 0, section("Find Your Mood", "small", moods.filter(Boolean)))
     }
     const { songs: topSongs, artists: topArtists } = await loadReplay(m)
     if (!has(/favou?rite artists/i) && topArtists.length)

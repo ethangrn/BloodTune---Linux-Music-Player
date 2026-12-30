@@ -330,6 +330,7 @@
     station: (id) => run(async (m) => {
       // The station picks its own songs, so the list is not in charge any more.
       state.results = []
+      queue.fresh(-1)
       await m.setQueue({ station: id })
       await m.play()
     }),
@@ -355,10 +356,8 @@
         state.results = keep(base(list), arrange(list, start))
         start = 0
       }
-      await m.setQueue({ songs: state.results.map((s) => s.id), startWith: start })
-      await m.play()
+      await jump(m, start)
     }),
-    clear: () => { state.results = [] },
     shuffle: () => run(async (m) => {
       shuffle = !shuffle
       if (shuffle && blend.on) {
@@ -430,8 +429,11 @@
     seek: (second) => run((m) => m.seekToTime(Number(second))),
     autoplay: () => run((m) => { m.autoplayEnabled = !m.autoplayEnabled }),
     toggle: () => run((m) => (m.isPlaying ? m.pause() : m.play())),
-    next: () => run((m) => m.skipToNextItem()),
-    previous: () => run((m) => m.skipToPreviousItem()),
+    next: () => run(skip),
+    previous: () => run((m) => {
+      if (!queue.changed) return m.skipToPreviousItem()
+      return queue.at() > 0 ? jump(m, queue.at() - 1) : m.seekToTime(0)
+    }),
   }
 
   // Guests of a jam have their own search results, and may only add from them.
@@ -500,7 +502,59 @@
   // pick is ordered by likeness. It works from Apple's tags, not by listening.
   const blend = { on: false, volume: 1, moving: false }
   let shuffle = false
-  const { base, keep, shuffled } = window.__btOrder
+  const { base, keep, shuffled, makeQueue, queueCommands } = window.__btOrder
+  const queue = makeQueue(state, () => mk()?.nowPlayingItem, (s) => {
+    const item = mk().nowPlayingItem
+    return s.id === String(item.id) || s.catalog === catalogId(item) || (s.title === item.title && s.artist === item.artistName)
+  })
+  const jump = async (m, index) => {
+    queue.fresh(index)
+    await m.setQueue({ songs: state.results.map((s) => s.id), startWith: index })
+    await m.play()
+  }
+  const skip = (m) => {
+    if (!queue.changed) return m.skipToNextItem()
+    if (queue.next()) return jump(m, queue.at() + 1)
+    return finish(m)
+  }
+  // The end of an edited queue: from the top again on repeat, or else stop, ready
+  // to play the last song again.
+  const finish = async (m) => {
+    if (!state.results.length) return m.stop()
+    if (m.repeatMode === 2) return jump(m, 0)
+    const at = Math.max(0, queue.at())
+    await m.stop()
+    queue.fresh(at)
+    await m.setQueue({ songs: state.results.map((s) => s.id), startWith: at })
+  }
+
+  // After an edit the player still holds the old queue. Setting a new one would
+  // restart the song, so instead the right song is put next in line each time.
+  const lead = { told: "", busy: false, refused: false }
+  setInterval(async () => {
+    const m = mk()
+    const item = m?.nowPlayingItem
+    if (!queue.changed || !item) {
+      lead.told = ""
+      return
+    }
+    if (lead.busy) return
+    lead.busy = true
+    try {
+      const next = queue.next() || (m.repeatMode === 2 ? state.results[0] : null)
+      const step = catalogId(item) + ">" + (next?.id || "")
+      if (next && lead.told !== step) {
+        lead.told = step
+        lead.refused = false
+        try { await m.playNext({ song: next.id }) } catch (e) { lead.refused = true }
+      }
+      const left = m.currentPlaybackDuration - m.currentPlaybackTime
+      if (m.isPlaying && m.currentPlaybackDuration && left <= 0.6 && m.repeatMode !== 1 && (!next || lead.refused)) await skip(m)
+    } catch (e) {
+      state.error = String(e?.message || e)
+    }
+    lead.busy = false
+  }, 200)
   // The overlap: the player only holds one song, so the next one's free preview
   // clip fades in over the end of this one, then gives way to the full song.
   const over = { sound: null, level: 0 }
@@ -508,12 +562,6 @@
     over.sound?.pause()
     over.sound = null
     over.level = 0
-  }
-  const after = (m) => {
-    const item = m.nowPlayingItem
-    const playing = String(item?.attributes?.playParams?.catalogId || item?.id || "")
-    const at = state.results.findIndex((s) => s.id === String(item?.id) || s.catalog === playing)
-    return at < 0 ? null : state.results[at + 1]
   }
 
   setInterval(() => {
@@ -526,7 +574,7 @@
     const left = m.currentPlaybackDuration - at
     const ending = left <= 7 && at > 20 && m.repeatMode !== 1
     if (ending && !over.sound && !blend.moving) {
-      const next = after(m)
+      const next = queue.next()
       if (next?.preview && typeof Audio === "function") {
         over.sound = new Audio(next.preview)
         over.sound.volume = 0
@@ -547,7 +595,7 @@
     // Move on before the song's quiet tail, straight into the next one.
     if (left <= 1.8 && at > 20 && !blend.moving && m.repeatMode !== 1) {
       blend.moving = true
-      Promise.resolve(m.skipToNextItem()).catch(() => {}).then(() => setTimeout(() => { blend.moving = false }, 3000))
+      Promise.resolve(skip(m)).catch(() => {}).then(() => setTimeout(() => { blend.moving = false }, 3000))
     }
   }, 200)
 
@@ -585,8 +633,7 @@
     if (at < 0) return
     const position = m.currentPlaybackTime
     const was = m.isPlaying
-    await m.setQueue({ songs: state.results.map((s) => s.id), startWith: state.results.findIndex(current) })
-    await m.play()
+    await jump(m, state.results.findIndex(current))
     if (position) await m.seekToTime(position)
     if (!was) await m.pause()
   }
@@ -601,6 +648,8 @@
       results: jam.results.map((s) => ({ id: s.id, title: s.title, artist: s.artist })),
     })
   }
+
+  Object.assign(commands, queueCommands(state, queue))
 
   // A song picked on a page brings its whole list into the queue.
   commands.playFound = (index) => {
@@ -667,6 +716,7 @@
       position: Math.floor(m?.currentPlaybackTime || 0),
       duration: Math.floor(m?.currentPlaybackDuration || 0),
       results,
+      queue_from: queue.at() + 1,
       fingerprint: m ? fingerprint(window.MusicKit?.version || "") : "",
       checks: health.results,
       checking: health.running,

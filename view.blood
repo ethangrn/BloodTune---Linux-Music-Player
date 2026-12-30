@@ -13,7 +13,10 @@ fn text(mut v: ui.View<Msg>, size: f32, weight: u8, ink: ui.Color, align: ui.Tex
 /// The look of something under the pointer: a drop of glass, lit along its rim,
 /// that swells a little. `base` is how it looks the rest of the time.
 fn lens(mut v: ui.View<Msg>, id: ui.Id, swell: f32, base: ui.Style) -> ui.StyleId {
-    if !v.is_hovered(id) { return v.style(ui.Style { animate: true, ..base }) }
+    if v.is_hovered(id) { drop(mut v, swell, base) } else { v.style(ui.Style { animate: true, ..base }) }
+}
+
+fn drop(mut v: ui.View<Msg>, swell: f32, base: ui.Style) -> ui.StyleId {
     let lit = base.bg ?? white(0.07)
     v.style(ui.Style {
         scale: swell
@@ -142,15 +145,69 @@ fn song(mut v: ui.View<Msg>, s: State, item: Song, i: u64, move msg: Msg) {
     let title = text(mut v, 14.0, ui.FACE_MEDIUM, white(0.95), .Left)
     let muted = text(mut v, 12.0, ui.FACE_REGULAR, white(0.5), .Left)
     let clipped = v.style(ui.Style { clip_children: true })
-    let row = lens(mut v, v.scope_id().index(i), 1.0, ui.Style { radius: 6.0 })
+    let me = v.scope_id().index(i)
+    // Its buttons are part of it: the row stays lit while they are pointed at.
+    let over = v.hover_within(me)
+    let look = ui.Style { radius: 6.0 }
+    let row = if over { drop(mut v, 1.0, look) } else { v.style(look) }
     v.row_ix(i, ui.Box { w: .Fixed(WIDE), gap: 12.0, align: .Center, style: row }) { mut v =>
         artwork(mut v, s, item.art, 40.0)
         v.col("names", ui.Box { gap: 2.0, style: clipped }) { mut v =>
             v.text_box("title", item.title, .Fill, .Fixed(19.0), title)
             v.text_box("artist", item.artist, .Fill, .Fixed(16.0), muted)
         }
+        if over {
+            v.row("add", ui.Box { w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+                button(mut v, "next", .ToTop, 16.0, 30.0, white(0.85), Msg.QueueNext { id: item.id.clone() })
+                button(mut v, "last", .ToEnd, 16.0, 30.0, white(0.85), Msg.QueueLast { id: item.id.clone() })
+            }
+        }
     }
     v.on_click(move msg)
+}
+
+/// A song waiting in the queue. Dragging its grip carries it elsewhere, and with
+/// the pointer over it there are buttons to bring it to the top or take it out.
+fn queued(mut v: ui.View<Msg>, s: State, i: u64) {
+    let title = text(mut v, 14.0, ui.FACE_MEDIUM, white(0.95), .Left)
+    let muted = text(mut v, 12.0, ui.FACE_REGULAR, white(0.5), .Left)
+    let clipped = v.style(ui.Style { clip_children: true })
+    let over = v.hover_within(v.scope_id().index(i))
+    let carried = s.carried == .Some(i)
+    // The others slide out of the way of the one being carried.
+    let look = ui.Style { radius: 6.0, animate: true }
+    let row = if carried || (over && s.carried is .None) { drop(mut v, 1.0, look) } else { v.style(look) }
+    v.row_ix(i, ui.Box { w: .Fixed(WIDE), gap: 12.0, align: .Center, style: row }) { mut v =>
+        artwork(mut v, s, s.page.results[i].art, 40.0)
+        v.col("names", ui.Box { gap: 2.0, style: clipped }) { mut v =>
+            v.text_box("title", s.page.results[i].title, .Fill, .Fixed(19.0), title)
+            v.text_box("artist", s.page.results[i].artist, .Fill, .Fixed(16.0), muted)
+        }
+        v.row("tools", ui.Box { w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            if over && s.carried is .None {
+                button(mut v, "top", .ToTop, 16.0, 30.0, white(0.85), Msg.QueueNext { id: s.page.results[i].id.clone() })
+                button(mut v, "out", .Close, 14.0, 30.0, white(0.85), Msg.Unqueue { index: i })
+            }
+            v.col("grip", ui.Box { w: .Fixed(30.0), h: .Fixed(36.0), pad: ui.Insets.xy(7.0, 10.0) }) { mut v =>
+                icon(mut v, "mark", .Grip, 16.0, white(if over || carried { 0.85 } else { 0.35 }))
+            }
+            v.on_drag { ev =>
+                let dy = ev.y - ev.start_y
+                if ev.kind is .End | .Cancel { .Some(Msg.Place { index: i, dy }) } else { .Some(Msg.Carry { index: i, dy }) }
+            }
+        }
+    }
+    v.on_click(Msg.Play { index: i })
+}
+
+/// The song to show in place `slot` while one is being carried.
+pub fn shown_at(slot: u64, carried: Option<u64>, to: u64) -> u64 {
+    if carried is .Some(from) {
+        if slot == to { return from }
+        if from < to && slot >= from && slot < to { return slot + 1 }
+        if from > to && slot > to && slot <= from { return slot - 1 }
+    }
+    slot
 }
 
 /// One of the four wide toggles above the list; lit ones turn pale.
@@ -202,10 +259,8 @@ fn queue(mut v: ui.View<Msg>, s: State) {
         }
         v.scroll("songs", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
             // What is playing is shown above, so the list is the rest.
-            for i in 0..s.page.results.len() {
-                if s.page.results[i].title != s.page.title || s.page.results[i].artist != s.page.artist {
-                    song(mut v, s, s.page.results[i], i, Msg.Play { index: i })
-                }
+            for slot in s.page.queue_from..s.page.results.len() {
+                queued(mut v, s, shown_at(slot, s.carried, s.carried_to))
             }
             v.row("add", ui.Box { w: .Fixed(WIDE), gap: 12.0, align: .Center }) { mut v =>
                 v.col("box", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), pad: ui.Insets.all(11.0), style: plus }) { mut v =>
@@ -359,7 +414,7 @@ fn jam(mut v: ui.View<Msg>, s: State) {
         v.button_styled("out", "Sign out of $service", quit, .SignOut)
         v.button_styled("check", "Check for updates", quit, .CheckUpdate)
         v.button_styled("health", "Health check", quit, .Show { screen: .Health })
-        v.text_box("build", if s.update_note.is_empty() { "version 17" } else { s.update_note }, .Fill, .Fixed(16.0), soft)
+        v.text_box("build", if s.update_note.is_empty() { "version 7" } else { s.update_note }, .Fill, .Fixed(16.0), soft)
     }
 }
 
@@ -757,10 +812,15 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 v.col("sheet", ui.Box { h: .Fill, style: sheet }) { mut _v => }
             }
         }
+        // In the margin, so that a message coming and going moves nothing else.
+        let out = s.provider == .Nobody
+        let problem = if !out { status(s) } else if s.problem == "starting Chrome" { "" } else { s.problem.clone() }
+        if !problem.is_empty() {
+            v.col("notice", ui.Box { align: .Center, pad: ui.Insets.xy(32.0, 8.0) }) { mut v =>
+                v.text_box("status", problem, .Fixed(WIDE), .Fixed(14.0), note)
+            }
+        }
         v.col("root", ui.Box { h: .Fill, gap: 8.0, align: .Center, style: clear }) { mut v =>
-            let out = s.provider == .Nobody
-            let problem = if !out { status(s) } else if s.problem == "starting Chrome" { "" } else { s.problem.clone() }
-            if !problem.is_empty() { v.text_box("status", problem, .Fixed(WIDE), .Fixed(14.0), note) }
             if s.update != .Nothing { banner(mut v, s) }
             if broken(s) > 0 && !s.page.checking && s.screen != .Health {
                 let alert = v.style(ui.Style { radius: 12.0, pad: ui.Insets.xy(8.0, 8.0), text_align: .Some(.Center), bg: .Some(ui.Color.srgb(236, 64, 92, 0.85)), color: .Some(white(1.0)), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
@@ -809,6 +869,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         let far = across * across + down * down > 9.0
         if ev.kind is .Move && far { .Some(Msg.Drag) } else { .None }
     }
+}
+
+test "carrying a song shifts the ones between" {
+    assert shown_at(1, .Some(1), 3) == 2 && shown_at(3, .Some(1), 3) == 1 && shown_at(4, .Some(1), 3) == 4
+    assert shown_at(1, .Some(3), 1) == 3 && shown_at(2, .Some(3), 1) == 1 && shown_at(3, .Some(3), 1) == 2
+    assert shown_at(2, .None, 0) == 2
 }
 
 test "the sliders run from +12 at the top to -12 at the bottom" {

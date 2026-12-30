@@ -56,7 +56,7 @@ async function run(service) {
       api: { music: api }, setQueue: async (q) => { station = q.station || ""; queue = q.songs || ["1"]; at = q.startWith || 0 },
       play: async () => { playing = true }, pause: async () => { playing = false },
       skipToNextItem: async () => { at = (at + 1) % queue.length }, skipToPreviousItem: async () => { at = (at + queue.length - 1) % queue.length },
-      seekToTime: async (s) => { pos = s }, playLater: async ({ song: id }) => { queue.push(id) },
+      seekToTime: async (s) => { pos = s }, playNext: async ({ song: id }) => { queue.splice(at + 1, 0, id) }, stop: async () => { playing = false }, playLater: async ({ song: id }) => { queue.push(id) },
     }
     window.MusicKit = { getInstance: () => player, version: "3" }
     global.DOMParser = class { parseFromString() { return { getElementsByTagName: () => [{ getAttribute: () => "1.0", textContent: "words" }] } } }
@@ -93,7 +93,7 @@ async function run(service) {
     await wait(40)
     const s = snap()
     // Auto blend announces itself in the same place errors go.
-    expect(!s.error || /^Auto blend/.test(s.error), command + (s.error ? ": " + s.error : ""))
+    expect(!s.error || /^(Auto blend|Playing next|Added to)/.test(s.error), command + (s.error ? ": " + s.error : ""))
     return snap()
   }
 
@@ -123,6 +123,7 @@ async function run(service) {
   await send("pick", s.picks[0].id); await send("playChart", 0)
   await send("save"); await send("share")
   if (service === "apple") { await send("blend"); await send("autoplay"); await send("blend") }
+  await editing(service, send, snap, { queue: () => queue, at: () => at, end: (s) => { pos = 100 - s }, start: () => { pos = 30 } })
   await send("clear")
   const before = JSON.stringify([queue, at, playing])
   await send("check"); await wait(200); s = snap()
@@ -134,6 +135,34 @@ async function run(service) {
   expect(jam.results.length === 3, "jam search")
   window.__bloodtuneJam("add", jam.results[0].id); await wait(40)
   expect(snap().jam_added === 1, "jam add")
+}
+
+// The queue is edited while a song plays, and the player has to follow.
+async function editing(service, send, snap, player) {
+  const order = (s) => s.results.slice(s.queue_from).map((x) => x.id).join()
+  await send("search", "love")
+  let s = await send("playFound", 0)
+  await wait(service === "spotify" ? 2100 : 0); snap(); await wait(40)
+  expect(order(snap()) === "2,3", "the queue shows what is still to come")
+  const before = player.queue().join()
+  s = await send("move", "2,1"); expect(order(s) === "3,2", "a song moves up")
+  if (service === "spotify") expect(player.queue().join() === before, "an edit does not disturb the song playing")
+  else { await wait(250); expect(player.at() === 0 && player.queue()[1] === "3", "the moved song is next in the player, without restarting") }
+  s = await send("queueLast", "3"); expect(order(s) === "2,3", "a waiting song goes to the end, not in twice")
+  s = await send("queueNext", "3"); expect(order(s) === "3,2", "and to the top")
+  s = await send("remove", 2); expect(order(s) === "3", "a song is removed")
+  s = await send("remove", 0); expect(order(s) === "3", "the playing song is not")
+  s = await send("next"); await wait(service === "spotify" ? 2100 : 0); snap(); await wait(40); s = snap()
+  expect(s.title === "Song 3" && order(s) === "", "next follows the edited queue")
+  s = await send("queueNext", "2"); s = await send("shuffle"); s = await send("queueLast", "1"); s = await send("shuffle")
+  expect(s.results.length === 3 && new Set(s.results.map((x) => x.id)).size === 3, "edits last through shuffle")
+  // Repeat was left on this song further up.
+  if (service === "apple") { await send("repeat"); await send("repeat") }
+  await send("play", 0); await send("clear"); player.end(0.3)
+  await wait(service === "spotify" ? 2100 : 0); snap(); await wait(service === "spotify" ? 600 : 500); snap(); await wait(2100); snap(); await wait(40)
+  expect(!snap().playing, "a cleared queue stops after its last song")
+  player.start()
+  await send("search", "love"); await send("playFound", 0)
 }
 
 // Without Replay, the list is BloodTune's own count of what was really heard.

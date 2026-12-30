@@ -40,6 +40,8 @@ pub struct Snapshot {
     position: u64 = 0
     duration: u64 = 0
     results: Vec<Song> = []
+    /// The first song in `results` that is still to come.
+    queue_from: u64 = 0
     images: Vec<Image> = []
     playlists: Vec<Playlist> = []
     /// New things to try, and the user's most played songs.
@@ -120,6 +122,13 @@ pub enum Msg {
     /// Fills the queue from one of the playlists.
     Open { id: str }
     Clear
+    /// Puts a song next in the queue, or last.
+    QueueNext { id: str }
+    QueueLast { id: str }
+    Unqueue { index: u64 }
+    /// A queued song being dragged by `dy` points, then let go.
+    Carry { index: u64, dy: f32 }
+    Place { index: u64, dy: f32 }
     Shuffle
     Repeat
     Save
@@ -200,6 +209,9 @@ pub struct State {
     holding: Option<u64> = .None
     flushing: bool = false
     scrub: Option<u64> = .None
+    /// The queued song being dragged, and the place it is over.
+    carried: Option<u64> = .None
+    carried_to: u64 = 0
     /// An address the tab should go to on the next step.
     going: str = ""
     query: str = ""
@@ -244,6 +256,21 @@ fn status(s: State) -> str {
     ""
 }
 
+/// A queue row and the gap under it, in points.
+pub const ROW: f32 = 48.0
+
+/// Where the queued song `index` lands when dragged by `dy`.
+pub fn place_for(s: State, index: u64, dy: f32) -> u64 {
+    let count = s.page.results.len()
+    if index >= count { return index }
+    let steps = (std.f32.abs(dy) / ROW + 0.5).to_u64()
+    if dy < 0.0 {
+        let room = if index > s.page.queue_from { index - s.page.queue_from } else { 0 }
+        return index - std.num.min(steps, room)
+    }
+    std.num.min(index + steps, count - 1)
+}
+
 /// The page command a message stands for. `Tick` only asks for a fresh snapshot.
 pub fn command(s: State, msg: Msg) -> str {
     match msg {
@@ -271,12 +298,16 @@ pub fn command(s: State, msg: Msg) -> str {
         .Toggle => "\"toggle\"",
         .Next => "\"next\"",
         .Previous => "\"previous\"",
+        .QueueNext { id } => "\"queueNext\",${std.json.encode(id)}",
+        .QueueLast { id } => "\"queueLast\",${std.json.encode(id)}",
+        .Unqueue { index } => "\"remove\",$index",
+        .Place { index, dy } => "\"move\",\"$index,${place_for(s, index, dy)}\"",
         .Clear => "\"clear\"",
         .Shuffle => "\"shuffle\"",
         .Repeat => "\"repeat\"",
         .Save => "\"save\"",
         .Share => "\"share\"",
-        .Tick | .SignIn { .. } | .SignOut | .ClientId { .. } | .Query { .. } | .Band { .. } | .Release | .Drag | .Flush | .Scrub { .. } | .JamPaste { .. } | .Join | .Leave | .JamTerm { .. } | .JamSearch | .JamAdd { .. } | .CopyLink | .PickOutput { .. } | .CheckUpdate | .Update | .Restart | .Preset { .. } | .Find | .Jam | .Frame => "\"state\"",
+        .Tick | .SignIn { .. } | .SignOut | .ClientId { .. } | .Query { .. } | .Band { .. } | .Release | .Drag | .Carry { .. } | .Flush | .Scrub { .. } | .JamPaste { .. } | .Join | .Leave | .JamTerm { .. } | .JamSearch | .JamAdd { .. } | .CopyLink | .PickOutput { .. } | .CheckUpdate | .Update | .Restart | .Preset { .. } | .Find | .Jam | .Frame => "\"state\"",
         .Blend => "\"blend\"",
         .Autoplay => "\"autoplay\"",
         .Volume { percent } => "\"volume\",$percent",
@@ -350,6 +381,12 @@ pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
         // Only the last pause counts, and one letter finds nothing useful.
         if seq != s.typed || s.query.len() < 2 { return }
     }
+    if msg is .Carry { index, dy } {
+        s.carried = .Some(index)
+        s.carried_to = place_for(s, index, dy)
+        return
+    }
+    if msg is .Place { .. } { s.carried = .None }
     if msg is .Preset { gains } {
         s.eq = gains
         return
@@ -784,6 +821,16 @@ test "a search term cannot escape into the script" {
     assert command(s, .Search) == "\"search\",\"a\\\"); alert(1); (\\\"\""
 }
 
+test "a dragged song stays among those still to come" {
+    let song = Song { id: "1", title: "", artist: "" }
+    let s = State { page: Snapshot { queue_from: 2, results: [song.clone(), song.clone(), song.clone(), song.clone(), song] } }
+    assert place_for(s, 4, -50.0) == 3
+    assert place_for(s, 4, -900.0) == 2
+    assert place_for(s, 2, 900.0) == 4
+    assert place_for(s, 3, 10.0) == 3
+    assert command(s, Msg.Place { index: 4, dy: -96.0 }) == "\"move\",\"4,2\""
+}
+
 test "picks the Apple Music tab" {
     let reply = "{\"result\":{\"targetInfos\":[{\"targetId\":\"A\",\"type\":\"page\",\"url\":\"about:blank\"},{\"targetId\":\"B\",\"type\":\"page\",\"url\":\"https://music.apple.com/us/new\"}]},\"id\":1}"
     assert find_target(reply, "music.apple.com")? == "B"
@@ -793,15 +840,17 @@ test "picks the Apple Music tab" {
 test "no button has lost its command in a service's script" {
     provide { std.sys.Host } {
         let apple = std.sys.Fs.read_text("apple.js")?
-        for name in ["search", "library", "play", "toggle", "next", "previous", "clear", "shuffle", "repeat", "save", "share", "blend", "autoplay", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "top", "discover", "station", "pick", "check"] {
+        for name in ["search", "library", "play", "toggle", "next", "previous", "shuffle", "repeat", "save", "share", "blend", "autoplay", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "top", "discover", "station", "pick", "check"] {
             assert apple.contains("\n    $name: ")
         }
+        let shared = std.sys.Fs.read_text("art.js")?
+        for name in ["queueNext", "queueLast", "remove", "move", "clear"] { assert shared.contains("\n      $name: ") }
         let spotify = std.sys.Fs.read_text("spotify.js")?
         for name in ["playFound", "playListed", "playChart", "playFavorite", "playLike"] {
             assert apple.contains("commands.$name = ")
         }
         // Spotify has no autoplay or blend, and the window hides those two.
-        for name in ["search", "library", "play", "toggle", "next", "previous", "clear", "shuffle", "repeat", "save", "share", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "top", "discover", "pick", "check"] {
+        for name in ["search", "library", "play", "toggle", "next", "previous", "shuffle", "repeat", "save", "share", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "top", "discover", "pick", "check"] {
             assert spotify.contains("\n    $name: ")
         }
     }

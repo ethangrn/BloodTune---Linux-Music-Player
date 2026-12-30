@@ -103,7 +103,29 @@
   }
 
   let shuffle = false
-  const { base, keep, shuffled } = window.__btOrder
+  const { base, keep, shuffled, makeQueue, queueCommands } = window.__btOrder
+  const queue = makeQueue(state, () => state.player?.item, (s) =>
+    s.id === state.player.item.id || s.id === state.player.item.linked_from?.id)
+  const jump = (index) => {
+    queue.fresh(index)
+    return start(state.results.map((s) => s.id), index)
+  }
+  // Spotify can't have its queue edited either, and can't be told what to play
+  // next without piling songs up, so an edited queue is handed over whole when
+  // the song ends or is skipped.
+  const skip = async () => {
+    if (!queue.changed) return api("POST", "/me/player/next")
+    if (queue.next()) return jump(queue.at() + 1)
+    if (state.player?.repeat_state === "context" && state.results.length) return jump(0)
+    queue.fresh(queue.at())
+    return api("PUT", "/me/player/pause")
+  }
+  let leading = false
+  const lead = (left) => {
+    if (!queue.changed || leading || !state.player?.is_playing || left > 900 || state.player.repeat_state === "track") return
+    leading = true
+    run(skip).then(() => { setTimeout(() => { leading = false }, 2500) })
+  }
 
   const reorder = async () => {
     const list = base(state.results)
@@ -114,7 +136,8 @@
     state.results = keep(list, shuffle ? shuffled(list, Math.max(0, at)) : list)
     if (at < 0) return
     const position = p.progress_ms + (p.is_playing ? Date.now() - p.read : 0)
-    await start(state.results.map((s) => s.id), state.results.findIndex(current), Math.floor(position))
+    queue.fresh(state.results.findIndex(current))
+    await start(state.results.map((s) => s.id), queue.last, Math.floor(position))
     if (!p.is_playing) await api("PUT", "/me/player/pause")
   }
 
@@ -243,14 +266,17 @@
         state.results = keep(base(list), shuffled(list, first))
         first = 0
       }
-      return start(state.results.map((s) => s.id), first)
+      return jump(first)
     }),
     toggle: () => run(async () => {
       if (state.player?.is_playing) return api("PUT", "/me/player/pause")
       return api("PUT", "/me/player/play", { device_id: await device() })
     }),
-    next: () => run(() => api("POST", "/me/player/next")),
-    previous: () => run(() => api("POST", "/me/player/previous")),
+    next: () => run(skip),
+    previous: () => run(() => {
+      if (!queue.changed) return api("POST", "/me/player/previous")
+      return queue.at() > 0 ? jump(queue.at() - 1) : api("PUT", "/me/player/seek", { position_ms: 0 })
+    }),
     seek: (second) => run(() => api("PUT", "/me/player/seek", { position_ms: Number(second) * 1000 })),
     volume: (percent) => run(() => api("PUT", "/me/player/volume", { volume_percent: percent })),
     shuffle: () => run(async () => {
@@ -262,7 +288,6 @@
     repeat: () => run(() => api("PUT", "/me/player/repeat", {
       state: { off: "context", context: "track", track: "off" }[state.player?.repeat_state || "off"],
     })),
-    clear: () => { state.results = [] },
     save: () => run(async () => {
       const item = state.player?.item
       if (!item) return
@@ -297,6 +322,8 @@
       state.listing = songs(tracks)
     }),
   }
+
+  Object.assign(commands, queueCommands(state, queue))
 
   // A song picked on a page brings its whole list into the queue.
   commands.playFound = (index) => {
@@ -338,6 +365,7 @@
     const duration = Math.floor((item?.duration_ms || 0) / 1000)
     const moved = p?.is_playing ? Date.now() - p.read : 0
     const cover = picture(item, 640)
+    if (item) lead(item.duration_ms - (p.progress_ms || 0) - moved)
     return JSON.stringify({
       ready: true,
       signed_in: signedIn,
@@ -353,6 +381,7 @@
       fingerprint: fingerprint("spotify"),
       checks: health.results,
       checking: health.running,
+      queue_from: queue.at() + 1,
       results: state.results.map((s) => ({
         id: s.id, title: s.title, artist: s.artist, art: wantArt(s.art, 144), seconds: s.seconds,
       })),

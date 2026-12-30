@@ -162,7 +162,7 @@
       setTimeout(() => { if (state.error === text) state.error = "" }, 2500)
     }
     const add = (id, first) => {
-      const song = [state.found, state.listing, state.favorites, state.charts, state.likeSongs, state.results]
+      const song = [state.found, state.listing, state.favorites, state.charts, state.results]
         .flat().find((s) => s.id === id)
       if (!song) return
       queue.add(song, first)
@@ -245,6 +245,31 @@
     try { localStorage.setItem("bloodtune-plays", JSON.stringify(list)) } catch { /* only this session, then */ }
   }
   window.__btPlays = { hear, played }
+
+  // The window has no text wrapping, so long lines are broken into rows here.
+  const ruler = document.createElement("canvas").getContext?.("2d")
+  const rowsOf = (text) => {
+    if (ruler) ruler.font = "700 19px 'Noto Sans', sans-serif"
+    const wide = (words) => (ruler?.measureText(words).width ?? words.length * 10.5)
+    const rows = []
+    for (const word of text.split(/\s+/).filter(Boolean)) {
+      const longer = rows.length ? rows[rows.length - 1] + " " + word : word
+      if (rows.length && wide(longer) <= 300) rows[rows.length - 1] = longer
+      else rows.push(word)
+    }
+    return rows
+  }
+  // The lines around the one being sung. Each keeps its number, so the window
+  // can slide them into their new places.
+  const nearby = (lines, time) => {
+    let now = -1
+    while (now + 1 < lines.length && lines[now + 1].at <= time) now++
+    const from = Math.max(0, now - 2)
+    return lines.slice(from, from + 9).map((line, i) => ({
+      n: from + i, now: from + i === now, rows: rowsOf(line.text || "..."),
+    }))
+  }
+  window.__btWords = { nearby }
 
   // The app dropped its textures, so everything is due again.
   const forgetArt = () => {

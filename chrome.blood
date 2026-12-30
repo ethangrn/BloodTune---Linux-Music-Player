@@ -143,16 +143,16 @@ fn join_tab(mut c: Chrome, target: str) -> str fails { Down } {
     result_text(reply, "sessionId") catch { _ => fail Down { why: "could not attach to the page" } }
 }
 
-/// Tells the jam's tab `text` and returns its answer, opening the tab at `page`
-/// if need be. Fails while it is still loading.
-pub fn ask_link(mut c: Chrome, page: str, text: str) -> str fails { Down } {
+/// Gives `text` to the function `name` of the jam's tab and returns its answer,
+/// opening the tab at `page` if need be. Fails while it is still loading.
+pub fn ask_link(mut c: Chrome, page: str, name: str, text: str) -> str fails { Down } {
     if c.link.is_empty() {
         // Chrome too old for hidden tabs opens an ordinary one instead.
         let reply = call_in(mut c, "", "Target.createTarget", "{\"url\":${std.json.encode(page)},\"hidden\":true}")?
         let target = result_text(reply, "targetId") catch { _ => fail Down { why: "could not open the jam's tab" } }
         c.link = join_tab(mut c, target)?
     }
-    let script = "window.__btLink(${std.json.encode(text)})"
+    let script = "window.$name(${std.json.encode(text)})"
     let params = "{\"expression\":${std.json.encode(script)},\"returnByValue\":true}"
     let link = c.link.clone()
     let reply = call_in(mut c, link, "Runtime.evaluate", params)?
@@ -169,7 +169,7 @@ pub fn ask_link(mut c: Chrome, page: str, text: str) -> str fails { Down } {
 /// Leaves any jam, so the others are told rather than left hanging.
 pub fn end_link(mut c: Chrome) {
     if c.link.is_empty() { return }
-    let _ = ask_link(mut c, "", "{\"turn\":-1,\"mode\":\"off\"}") catch { _ => "" }
+    let _ = ask_link(mut c, "", "__btLink", "{\"turn\":-1,\"mode\":\"off\"}") catch { _ => "" }
 }
 
 /// Runs `script` in the page on `host` and returns the string it evaluates to.

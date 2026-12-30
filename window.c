@@ -16,10 +16,28 @@ static struct wl_pointer *pointer;
 static struct wl_pointer_listener theirs, ours;
 static void *their_data;
 static uint32_t press; // the serial of the button being held, 0 for none
+static double sideways; // how far two fingers have gone across since last asked
 
 static void on_button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
     if (button == LEFT_BUTTON) press = state == WL_POINTER_BUTTON_STATE_PRESSED ? serial : 0;
     theirs.button(data, p, serial, time, button, state);
+}
+
+// The library drops sideways scrolling. It is kept here instead, and a step down
+// too small to see is passed on, so that the app hears there is something to fetch.
+static void on_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t value) {
+    if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
+        sideways += wl_fixed_to_double(value);
+        axis = WL_POINTER_AXIS_VERTICAL_SCROLL;
+        value = 1;
+    }
+    theirs.axis(data, p, time, axis, value);
+}
+
+float bloodtune_sideways(void) {
+    float across = (float)sideways;
+    sideways = 0;
+    return across;
 }
 
 // Stands in front of libwayland's function of the same name, and passes it on.
@@ -35,6 +53,7 @@ int wl_proxy_add_listener(struct wl_proxy *proxy, void (**table)(void), void *da
         memcpy(&theirs, table, sizeof theirs);
         ours = theirs;
         ours.button = on_button;
+        ours.axis = on_axis;
         their_data = data;
         press = 0;
         table = (void (**)(void)) &ours;

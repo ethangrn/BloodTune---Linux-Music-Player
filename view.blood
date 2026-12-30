@@ -243,10 +243,8 @@ fn queue(mut v: ui.View<Msg>, s: State) {
         v.row("pills", ui.Box { w: .Fixed(WIDE), gap: 10.0 }) { mut v =>
             pill(mut v, "shuffle", .Shuffle, s.page.shuffle, .Shuffle)
             pill(mut v, "repeat", .Repeat, s.page.repeat > 0, .Repeat)
-            if s.provider == .Apple {
-                pill(mut v, "autoplay", .Infinity, s.page.autoplay, .Autoplay)
-                pill(mut v, "mix", .Blend, s.page.blend, .Blend)
-            }
+            pill(mut v, "autoplay", .Infinity, s.page.autoplay, .Autoplay)
+            pill(mut v, "mix", .Blend, s.page.blend, .Blend)
         }
         v.row("title", ui.Box { w: .Fixed(WIDE), align: .Center }) { mut v =>
             v.text_box("head", "Continue Playing", .Fill, .Fixed(20.0), head)
@@ -362,16 +360,19 @@ fn health(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-/// A newer version, along the top of every screen until it is dealt with.
+/// What is said when there is nothing to install.
+pub const CURRENT: str = "You're up to date"
+
+/// A newer update, along the top of every screen until it is dealt with.
 fn banner(mut v: ui.View<Msg>, s: State) {
     let words = text(mut v, 13.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
-    let pane = v.style(ui.Style { radius: 12.0, bg: .Some(white(0.14)), fade_enter: true })
+    let pane = v.style(ui.Style { radius: 12.0, bg: .Some(if page_of(s.screen) is .Some(_) { ui.Color.srgb(58, 58, 64, 0.96) } else { white(0.14) }), fade_enter: true })
     let go = v.style(ui.Style { radius: 9.0, bg: .Some(white(0.9)), hover_opacity: .Some(0.85), color: .Some(ui.Color.srgb(40, 40, 46, 1.0)), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(12.0, 6.0) })
     v.row("banner", ui.Box { w: .Fixed(WIDE), h: .Fixed(40.0), gap: 8.0, align: .Center, style: pane, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
         let say = match s.update {
             .Installing => "Updating, about a minute",
             .Installed => "Update ready",
-            _ => "Update available",
+            _ => if s.update_from.is_empty() { "Update available" } else { "Update from ${s.update_from}" },
         }
         v.text_box("say", say, .Fill, .Fixed(18.0), words)
         if s.update == .Available { v.button_styled("update", "Update", go, .Update) }
@@ -439,7 +440,9 @@ fn jam(mut v: ui.View<Msg>, s: State) {
         v.button_styled("out", "Sign out of $service", quit, .SignOut)
         v.button_styled("check", "Check for updates", quit, .CheckUpdate)
         v.button_styled("health", "Health check", quit, .Show { screen: .Health })
-        v.text_box("build", if s.update_note.is_empty() { "version 8" } else { s.update_note }, .Fill, .Fixed(16.0), soft)
+        let from = if s.updated.is_empty() { "" } else { "Updated ${s.updated}" }
+        v.text_box("build", if s.update_note.is_empty() || s.update_note == CURRENT { from } else { s.update_note }, .Fill, .Fixed(16.0), soft)
+        if s.update_note == CURRENT { v.text_box("current", CURRENT, .Fill, .Fixed(16.0), soft) }
         v.spacer("below", .Fill, .Fixed(8.0))
     }
 }
@@ -518,31 +521,6 @@ fn top_songs(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-/// New music picked for the user: stations, artists, songs, then playlists.
-fn discover(mut v: ui.View<Msg>, s: State) {
-    let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Left)
-    let head = text(mut v, 15.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
-    let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.5), .Left)
-    v.col("discover", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 12.0 }) { mut v =>
-        v.text_box("title", "Discover", .Fill, .Fixed(28.0), big)
-        v.scroll("page", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-            let none = s.page.stations.is_empty() && s.page.like_artists.is_empty() && s.page.like_songs.is_empty() && s.page.picks.is_empty()
-            if s.page.busy { v.text_box("busy", "Finding music for you", .Fixed(WIDE), .Fixed(20.0), soft) }
-            if none && !s.page.busy { v.text_box("none", "Nothing yet. Play a few songs first.", .Fixed(WIDE), .Fixed(20.0), soft) }
-            if !s.page.stations.is_empty() { v.text_box("radio", "Your stations", .Fixed(WIDE), .Fixed(20.0), head) }
-            grid(mut v, s, 20000, s.page.stations) { i => Msg.Station { id: s.page.stations[i].id.clone() } }
-            if !s.page.like_artists.is_empty() { v.text_box("who", "Artists you might like", .Fixed(WIDE), .Fixed(20.0), head) }
-            grid(mut v, s, 21000, s.page.like_artists) { i => Msg.Artist { id: s.page.like_artists[i].id.clone() } }
-            if !s.page.like_songs.is_empty() { v.text_box("what", "Songs you might like", .Fixed(WIDE), .Fixed(20.0), head) }
-            for i in 0..s.page.like_songs.len() {
-                song(mut v, s, s.page.like_songs[i], i, Msg.PlayLike { index: i })
-            }
-            if !s.page.picks.is_empty() { v.text_box("picks", s.page.picks_label, .Fixed(WIDE), .Fixed(20.0), head) }
-            grid(mut v, s, 22000, s.page.picks) { i => Msg.Pick { id: s.page.picks[i].id.clone() } }
-        }
-    }
-}
-
 /// An artist: photo, name, albums three to a row, then every song.
 fn artist(mut v: ui.View<Msg>, s: State) {
     let big = text(mut v, 24.0, ui.FACE_BOLD, white(0.97), .Center)
@@ -553,7 +531,7 @@ fn artist(mut v: ui.View<Msg>, s: State) {
             if s.page.artist_name.is_empty() {
                 v.text_box("wait", "Loading", .Fixed(WIDE), .Fixed(20.0), soft)
             } else {
-                artwork(mut v, s, s.page.artist_art, 120.0)
+                v.col("photo", ui.Box { w: .Fixed(WIDE), h: .Fixed(120.0), align: .Center }) { mut v => artwork(mut v, s, s.page.artist_art, 120.0) }
                 v.text_box("name", s.page.artist_name, .Fixed(WIDE), .Fixed(30.0), big)
                 if !s.page.albums.is_empty() { v.text_box("albums", "Albums", .Fixed(WIDE), .Fixed(20.0), head) }
                 grid(mut v, s, 20000, s.page.albums) { i => Msg.Album { id: s.page.albums[i].id.clone() } }
@@ -685,12 +663,12 @@ fn playlist(mut v: ui.View<Msg>, s: State) {
     let play = v.style(ui.Style { radius: 12.0, text_align: .Some(.Center), bg: .Some(white(0.14)), hover_bg: .Some(white(0.22)), pressed_opacity: .Some(0.6), color: .Some(white(1.0)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(20.0, 10.0) })
     v.col("playlist", ui.Box { w: .Fixed(WIDE), h: .Fill }) { mut v =>
         v.scroll("page", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { mut v =>
-            artwork(mut v, s, s.page.listing_art, 130.0)
+            v.col("photo", ui.Box { w: .Fixed(WIDE), h: .Fixed(130.0), align: .Center }) { mut v => artwork(mut v, s, s.page.listing_art, 130.0) }
             v.text_box("name", s.page.listing_name, .Fixed(WIDE), .Fixed(26.0), big)
             if s.page.listing.is_empty() {
                 v.text_box("none", if s.page.busy { "Loading" } else { "No songs here" }, .Fixed(WIDE), .Fixed(20.0), soft)
             } else {
-                v.button_box("all", "Play", .Fixed(140.0), .Fixed(38.0), play, .PlayListed { index: 0 })
+                v.col("start", ui.Box { w: .Fixed(WIDE), h: .Fixed(38.0), align: .Center }) { mut v => v.button_box("all", "Play", .Fixed(140.0), .Fixed(38.0), play, .PlayListed { index: 0 }) }
             }
             for i in 0..s.page.listing.len() {
                 song(mut v, s, s.page.listing[i], i, Msg.PlayListed { index: i })
@@ -705,7 +683,7 @@ fn playlists(mut v: ui.View<Msg>, s: State) {
     let head = text(mut v, 15.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
     let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.5), .Left)
     v.col("playlists", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 12.0 }) { mut v =>
-        v.text_box("title", "Playlists", .Fill, .Fixed(28.0), big)
+        v.text_box("title", "Library", .Fill, .Fixed(28.0), big)
         v.scroll("list", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
             if s.page.playlists.is_empty() {
                 v.text_box("none", if s.page.busy { "Loading" } else { "No playlists yet" }, .Fixed(WIDE), .Fixed(20.0), soft)
@@ -736,23 +714,6 @@ fn sign_in(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-/// What is playing, along the bottom of the other screens, so it can be paused
-/// or skipped without leaving them.
-fn mini(mut v: ui.View<Msg>, s: State) {
-    let name = text(mut v, 13.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
-    let pane = lens(mut v, v.scope_id().child("mini"), 1.0, ui.Style { radius: 16.0, bg: .Some(white(0.1)), fade_enter: true })
-    let clipped = v.style(ui.Style { clip_children: true })
-    v.row("mini", ui.Box { w: .Fixed(WIDE), h: .Fixed(52.0), gap: 8.0, align: .Center, style: pane, pad: ui.Insets.xy(7.0, 6.0) }) { mut v =>
-        artwork(mut v, s, s.page.cover, 40.0)
-        v.col("names", ui.Box { style: clipped }) { mut v =>
-            v.text_box("title", s.page.title, .Fill, .Fixed(18.0), name)
-        }
-        button(mut v, "toggle", if s.page.playing { .Pause } else { .Play }, 20.0, 34.0, white(1.0), .Toggle)
-        button(mut v, "next", .Next, 20.0, 34.0, white(0.9), .Next)
-    }
-    v.on_click(Msg.Show { screen: .NowPlaying })
-}
-
 fn screen_name(screen: Screen) -> str {
     match screen {
         .Queue => "queue",
@@ -761,7 +722,9 @@ fn screen_name(screen: Screen) -> str {
         .Jam => "jam",
         .Playlists => "playlists",
         .Search => "search",
-        .Discover => "discover",
+        .Home => "home",
+        .New => "new",
+        .Radio => "radio",
         .Equalizer => "equalizer",
         .Artist => "artist",
         .Playlist => "playlist",
@@ -780,18 +743,42 @@ fn tab(mut v: ui.View<Msg>, s: State, key: str, shape: Icon, screen: Screen) {
     v.on_click(Msg.Show { screen: if on { .NowPlaying } else { screen } })
 }
 
+/// A waiting update, and a feature that broke.
+fn notices(mut v: ui.View<Msg>, s: State) {
+    if s.update != .Nothing { banner(mut v, s) }
+    if broken(s) > 0 && !s.page.checking && s.screen != .Health {
+        let alert = v.style(ui.Style { radius: 12.0, pad: ui.Insets.xy(8.0, 8.0), text_align: .Some(.Center), bg: .Some(ui.Color.srgb(236, 64, 92, 0.85)), color: .Some(white(1.0)), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+        v.button_box("alert", "Something stopped working. Tap to see.", .Fixed(WIDE), .Fixed(32.0), alert, .Show { screen: .Health })
+    }
+}
+
+/// The player and what belongs to it, as against the pages with the glass bar.
+fn is_player(screen: Screen) -> bool {
+    match screen {
+        .NowPlaying | .Queue | .Lyrics | .Equalizer | .Jam | .Output | .Health => true,
+        _ => false,
+    }
+}
+
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let window = v.style(ui.Style { bg: .Some(ui.Color.srgb(24, 23, 27, 1.0)) })
+    let window = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
     let note = text(mut v, 11.0, ui.FACE_REGULAR, white(0.55), .Center)
     let clear = v.style(ui.Style { pad: ui.Insets.xy(32.0, 20.0) })
+    let out = s.provider == .Nobody
+    let player = out || is_player(s.screen)
+    let paged = !out && page_of(s.screen) is .Some(_)
+    let area = ui.Size { w: v.width(), h: v.height() }
     v.stack("window", ui.Box { h: .Fill, style: window }) { mut v =>
-        // Keyed by the picture, so a new track's colours cross-fade in.
+        // The player wears the cover's colours; the pages are black.
         let fresh = v.style(ui.Style { fade_enter: true, fade_exit: true })
-        v.col(if s.page.backdrop.is_empty() { "none" } else { s.page.backdrop }, ui.Box { h: .Fill, style: fresh }) { mut v =>
-            if s.images.lookup(s.page.backdrop) is .Some(id) { v.image("sky", ui.Size { w: 390.0, h: 670.0 }, id) }
+        if player {
+            // Keyed by the picture, so a new track's colours cross-fade in.
+            v.col(if s.page.backdrop.is_empty() { "none" } else { s.page.backdrop }, ui.Box { h: .Fill, style: fresh }) { mut v =>
+                if s.images.lookup(s.page.backdrop) is .Some(id) { v.image("sky", area, id) }
+            }
         }
         // With the pointer over it the whole window turns to glass.
-        let glow = v.spring("glass", if v.hovered().is_none() { 0.0 } else { 1.0 }, motion.SETTLE)
+        let glow = v.spring("glass", if v.hovered().is_none() || !player { 0.0 } else { 1.0 }, motion.SETTLE)
         if glow > 0.01 {
             let sheet = v.style(ui.Style {
                 radius: 24.0
@@ -804,8 +791,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 v.col("sheet", ui.Box { h: .Fill, style: sheet }) { mut _v => }
             }
         }
+        let behind: Vec<Haze> = []
+        if !out && page_of(s.screen) is .Some(page) { behind = browse(mut v, s, page, area) }
         // In the margin, so that a message coming and going moves nothing else.
-        let out = s.provider == .Nobody
         let problem = if !out { status(s) } else if s.problem == "starting Chrome" { "" } else { s.problem.clone() }
         if !problem.is_empty() {
             v.col("notice", ui.Box { align: .Center, pad: ui.Insets.xy(32.0, 8.0) }) { mut v =>
@@ -813,45 +801,44 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         v.col("root", ui.Box { h: .Fill, gap: 8.0, align: .Center, style: clear }) { mut v =>
-            if s.update != .Nothing { banner(mut v, s) }
-            if broken(s) > 0 && !s.page.checking && s.screen != .Health {
-                let alert = v.style(ui.Style { radius: 12.0, pad: ui.Insets.xy(8.0, 8.0), text_align: .Some(.Center), bg: .Some(ui.Color.srgb(236, 64, 92, 0.85)), color: .Some(white(1.0)), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
-                v.button_box("alert", "Something stopped working. Tap to see.", .Fixed(WIDE), .Fixed(32.0), alert, .Show { screen: .Health })
-            }
+            if !paged { notices(mut v, s) }
             if out {
                 sign_in(mut v, s)
-            } else {
+                return
+            }
             // Keyed by the screen, so none inherits another's scroll. They switch at
             // once: a fade here could leave a screen blank for seconds.
             v.col(screen_name(s.screen), ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 8.0, align: .Center }) { mut v =>
                 match s.screen {
+                    .Home | .New | .Radio => (),
                     .Queue => queue(mut v, s),
                     .NowPlaying => now_playing(mut v, s),
                     .Lyrics => lyrics(mut v, s),
                     .Jam => jam(mut v, s),
                     .Playlists => playlists(mut v, s),
                     .Search => search(mut v, s),
-                    .Discover => discover(mut v, s),
                     .Equalizer => equalizer(mut v, s),
                     .Artist => artist(mut v, s),
                     .Playlist => playlist(mut v, s),
-                .Output => output(mut v, s),
-                .Health => health(mut v, s),
+                    .Output => output(mut v, s),
+                    .Health => health(mut v, s),
                 }
             }
-            let elsewhere = s.screen != .NowPlaying && s.screen != .Queue && s.screen != .Equalizer
-            if elsewhere && !s.page.title.is_empty() { mini(mut v, s) }
-            v.row("tabs", ui.Box { w: .Fixed(WIDE), h: .Fixed(32.0), justify: .Center, gap: 7.0 }) { mut v =>
-                tab(mut v, s, "words", .Lyrics, .Lyrics)
-                tab(mut v, s, "search", .Search, .Search)
-                tab(mut v, s, "discover", .Compass, .Discover)
-                tab(mut v, s, "eq", .Sliders, .Equalizer)
-                tab(mut v, s, "jam", .Friends, .Jam)
-                tab(mut v, s, "lists", .Playlists, .Playlists)
-                tab(mut v, s, "queue", .Queue, .Queue)
-            }
+            if player {
+                v.row("tabs", ui.Box { w: .Fixed(WIDE), h: .Fixed(32.0), justify: .Center, gap: 18.0 }) { mut v =>
+                    button(mut v, "back", .ChevronDown, 20.0, 32.0, white(0.7), .Show { screen: s.browsing })
+                    tab(mut v, s, "words", .Lyrics, .Lyrics)
+                    tab(mut v, s, "eq", .Sliders, .Equalizer)
+                    tab(mut v, s, "jam", .Friends, .Jam)
+                    tab(mut v, s, "queue", .Queue, .Queue)
+                }
+            } else {
+                // Over the bar, where nothing else is, and then room for it.
+                if paged { notices(mut v, s) }
+                v.spacer("bar", .Fill, .Fixed(100.0))
             }
         }
+        if !player { bar(mut v, s, area, behind) }
     }
     // Anywhere without a control of its own moves the window. A few points of
     // travel first, so a click is not taken for a drag.

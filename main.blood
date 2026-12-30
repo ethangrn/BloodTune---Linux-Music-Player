@@ -1,6 +1,10 @@
 namespace bloodtune
 
-extern service Desktop { fn move_window() -> i32 = "bloodtune_move" }
+extern service Desktop {
+    fn move_window() -> i32 = "bloodtune_move"
+    /// How far a trackpad has scrolled sideways since last asked, in points.
+    fn sideways() -> f32 = "bloodtune_sideways"
+}
 
 const HOST: str = "music.apple.com"
 
@@ -57,17 +61,16 @@ pub struct Snapshot {
     queue_from: u64 = 0
     images: Vec<Image> = []
     playlists: Vec<Playlist> = []
-    /// New things to try, and the user's most played songs.
-    picks: Vec<Playlist> = []
-    picks_label: str = ""
+    /// The user's most played songs.
     charts: Vec<Song> = []
     charts_label: str = ""
     /// Where the chart comes from.
     charts_note: str = ""
-    /// The Discover page: radio made for the user, and who and what they may like.
-    stations: Vec<Playlist> = []
-    like_artists: Vec<Playlist> = []
-    like_songs: Vec<Song> = []
+    /// The rows of Home, New and Radio. Sent only when `page_rev` moves on.
+    page_rev: u64 = 0
+    home: Vec<Shelf> = []
+    fresh: Vec<Shelf> = []
+    radio: Vec<Shelf> = []
     /// The songs under the playlists.
     favorites: Vec<Song> = []
     favorites_label: str = ""
@@ -102,7 +105,13 @@ pub struct Snapshot {
     /// The lyric lines around the one being sung.
     lyrics: Vec<Lyric> = []
     lyrics_note: str = ""
+    /// The song whose lyrics have to be looked up elsewhere, as JSON.
+    lyrics_wanted: str = ""
 }
+
+/// Some pictures and nothing else.
+@derive(std.Json)
+pub struct Gallery { images: Vec<Image> = [] }
 
 pub enum Msg {
     Tick
@@ -123,10 +132,20 @@ pub enum Msg {
     /// Sets one equalizer band, in decibels.
     Band { band: u64, gain: i64 }
     Preset { gains: [i64; 5] }
-    Pick { id: str }
+    /// A card on Home, New or Radio.
+    Choose { key: str }
+    /// The wheel or trackpad over a page of cards, at `x`, `y` in it.
+    Wheel { x: f32, y: f32, dx: f32, dy: f32 }
+    /// A row of cards being dragged by `dx` points, or moved on by its arrows.
+    Slide { slot: u64, dx: f32, done: bool }
+    Hop { slot: u64, on: bool }
+    /// The pointer is over another row.
+    Over { slot: Option<u64> }
+    /// Back to the top of the page.
+    Top
+    /// Time to ask for the pictures that have come into view.
+    Fetch
     PlayChart { index: u64 }
-    PlayLike { index: u64 }
-    Station { id: str }
     PlayFavorite { index: u64 }
     PlayFound { index: u64 }
     PlayListed { index: u64 }
@@ -188,7 +207,9 @@ pub enum Screen {
     Jam
     Playlists
     Search
-    Discover
+    Home
+    New
+    Radio
     Equalizer
     Artist
     Playlist
@@ -217,7 +238,7 @@ pub struct State {
     /// Whether the music is reaching the equalizer, in words.
     eq_status: str = ""
     /// The page has to be told to send its pictures again.
-    forgot: bool = false
+    forgot: bool = true
     /// Keystrokes so far, to tell when typing has stopped.
     typed: u64 = 0
     /// The slider under the pointer.
@@ -230,12 +251,20 @@ pub struct State {
     /// An address the tab should go to on the next step.
     going: str = ""
     query: str = ""
-    screen: Screen = .NowPlaying
+    screen: Screen = .Home
+    /// The tab the player goes back to.
+    browsing: Screen = .Home
+    /// Where the pages of cards have been scrolled to.
+    at: Places = Places {}
+    /// The row of cards under the pointer.
+    over_shelf: Option<u64> = .None
     finding: bool = false
     page: Snapshot = Snapshot {}
     problem: str = "starting Chrome"
     /// Art already uploaded to the window, by the key `page.js` gave it.
     images: Map<str, ui.ImageId> = Map.new()
+    /// How many pixels they take.
+    held: u64 = 0
     /// The code others join by, new each time the app opens, and the link phones
     /// open while a jam is on.
     jam_code: str = ""
@@ -250,6 +279,9 @@ pub struct State {
     /// What to say about updates, and whether there is one to install or restart into.
     update_note: str = ""
     update: Update = .Nothing
+    /// When the update in use came out, and the one waiting.
+    updated: str = ""
+    update_from: str = ""
     frame: u64 = 0
     /// The moving cover's texture, and the frame waiting to go into it.
     moving: Option<ui.ImageId> = .None
@@ -295,13 +327,23 @@ pub fn command(s: State, msg: Msg) -> str {
         .Show { screen } => match screen {
             .Playlists => "\"playlists\"",
             .Search => "\"top\"",
-            .Discover => "\"discover\"",
+            .Home => "\"home\"",
+            .New => "\"fresh\"",
+            .Radio => "\"radio\"",
             _ => "\"state\"",
         },
-        .Pick { id } => "\"pick\",${std.json.encode(id)}",
+        .Choose { key } => {
+            if key.starts_with("stations:") {
+                "\"station\",${std.json.encode(key["stations:".len()..key.len()])}"
+            } else if key.starts_with("artists:") {
+                "\"artist\",${std.json.encode(key["artists:".len()..key.len()])}"
+            } else if key.starts_with("songs:") || key.starts_with("library-songs:") {
+                "\"playCard\",${std.json.encode(key)}"
+            } else {
+                "\"pick\",${std.json.encode(key)}"
+            }
+        }
         .PlayChart { index } => "\"playChart\",$index",
-        .PlayLike { index } => "\"playLike\",$index",
-        .Station { id } => "\"station\",${std.json.encode(id)}",
         .PlayFavorite { index } => "\"playFavorite\",$index",
         .Open { id } => "\"open\",${std.json.encode(id)}",
         .Artist { id } => "\"artist\",${std.json.encode(id)}",
@@ -322,7 +364,9 @@ pub fn command(s: State, msg: Msg) -> str {
         .Repeat => "\"repeat\"",
         .Save => "\"save\"",
         .Share => "\"share\"",
-        .Tick | .SignIn { .. } | .SignOut | .ClientId { .. } | .Query { .. } | .Band { .. } | .Release | .Drag | .Carry { .. } | .Flush | .Scrub { .. } | .JamTyped { .. } | .CopyCode | .CopyLink | .Sync | .PickOutput { .. } | .CheckUpdate | .Update | .Restart | .Preset { .. } | .Find | .Frame => "\"state\"",
+        // Home is what the app opens on, and fills once there is a sign-in.
+        .Tick => if s.screen == .Home && s.page.signed_in && s.page.home.is_empty() { "\"home\"" } else { "\"state\"" },
+        .Wheel { .. } | .Slide { .. } | .Hop { .. } | .Over { .. } | .Top | .Fetch | .SignIn { .. } | .SignOut | .ClientId { .. } | .Query { .. } | .Band { .. } | .Release | .Drag | .Carry { .. } | .Flush | .Scrub { .. } | .JamTyped { .. } | .CopyCode | .CopyLink | .Sync | .PickOutput { .. } | .CheckUpdate | .Update | .Restart | .Preset { .. } | .Find | .Frame => "\"state\"",
         .Jam => if s.page.jam.hosting { "\"jamStop\"" } else { "\"jamStart\",${std.json.encode("${s.jam_code}|${s.jam_server}")}" },
         .Join => "\"jamJoin\",${std.json.encode("${s.jam_typed.replace("|", "")}|${s.jam_server}")}",
         .Leave => "\"jamStop\"",
@@ -339,6 +383,7 @@ pub struct Sites {
     spotify: str
     art_js: str
     jam_js: str
+    pages_js: str
     /// The address of link.html.
     link: str
     apple_js: str
@@ -347,7 +392,7 @@ pub struct Sites {
 
 fn Sites.script(sites: Sites, provider: Provider) -> str {
     let service = if provider == .Spotify { sites.spotify_js.clone() } else { sites.apple_js.clone() }
-    "${sites.art_js};${sites.jam_js};$service"
+    "${sites.art_js};${sites.pages_js};${sites.jam_js};$service"
 }
 
 /// Sends `msg` to the page and takes its snapshot.
@@ -387,7 +432,14 @@ pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
         s.going = ""
         s.page = Snapshot {}
         s.moving = .None
-        s.screen = .NowPlaying
+        s.screen = .Home
+        s.browsing = .Home
+        s.at = Places {}
+        return
+    }
+    if browse_msg(mut s, msg) { return }
+    if msg is .Fetch {
+        fetch(mut s, mut chrome)
         return
     }
     if msg is .Band { band, gain } {
@@ -450,8 +502,17 @@ pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
         return
     }
     if msg is .Show { screen } {
+        // The tab you are on goes back to the top.
+        if screen == s.screen && page_of(screen) is .Some(page) { s.at.down[page] = 0.0 }
         s.screen = screen
-        if screen != .Playlists && screen != .Search && screen != .Discover { return }
+        if screen == .Home || screen == .New || screen == .Radio || screen == .Playlists || screen == .Search {
+            s.browsing = screen
+            s.at.small = false
+            s.at.hungry = true
+            s.at.dry = 0
+        } else {
+            return
+        }
     }
     if msg is .Find {
         s.finding = s.screen != .Queue || !s.finding
@@ -459,8 +520,11 @@ pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
         return
     }
     // Picking a song brings up the player.
-    if msg is .Play { .. } | .PlayFound { .. } | .PlayListed { .. } | .PlayChart { .. } | .PlayFavorite { .. } | .PlayLike { .. } | .Station { .. } { s.screen = .NowPlaying }
-    if msg is .Open { .. } | .Album { .. } | .Pick { .. } { s.screen = .Playlist }
+    if msg is .Play { .. } | .PlayFound { .. } | .PlayListed { .. } | .PlayChart { .. } | .PlayFavorite { .. } { s.screen = .NowPlaying }
+    if msg is .Open { .. } | .Album { .. } { s.screen = .Playlist }
+    if msg is .Choose { key } {
+        s.screen = if key.starts_with("artists:") { .Artist } else if key.starts_with("stations:") || key.contains("songs:") { .NowPlaying } else { .Playlist }
+    }
     if msg is .Artist { .. } | .ArtistNamed { .. } { s.screen = .Artist }
     if s.provider == .Nobody { return }
     let asked = command(s, msg)
@@ -499,12 +563,76 @@ pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
         // The page sends each picture once, so any not yet uploaded have to be
         // carried over to the new snapshot.
         for image in move std.mem.replace(mut s.page.images, []) { next.images.push(move image) }
+        if next.page_rev == s.page.page_rev {
+            next.home = move std.mem.replace(mut s.page.home, [])
+            next.fresh = move std.mem.replace(mut s.page.fresh, [])
+            next.radio = move std.mem.replace(mut s.page.radio, [])
+        } else {
+            s.at.hungry = true
+            s.at.dry = 0
+        }
         s.page = move next
         if s.page.signed_in { s.code = "" }
         s.problem = ""
     } catch {
         Down { why } => s.problem = why.clone(),
         std.json.Bad { .. } => s.problem = "could not read the page's answer",
+    }
+}
+
+/// Moving about a page of cards. Says whether that is all `msg` was.
+fn browse_msg(mut s: State, msg: Msg) -> bool {
+    let .Some(page) = page_of(s.screen) else { return msg is .Wheel { .. } | .Slide { .. } | .Hop { .. } | .Over { .. } | .Top }
+    let list = shelves(s.page, page)
+    match msg {
+        .Wheel { y, dx, dy, .. } => wheel(mut s.at, list, page, y, dx, dy),
+        .Slide { slot, dx, done } => if slot % SHELVES < list.len() { slide(mut s.at, list[slot % SHELVES], slot, dx, done) },
+        .Hop { slot, on } => if slot % SHELVES < list.len() { hop(mut s.at, list[slot % SHELVES], slot, on) },
+        .Over { slot } => s.over_shelf = slot,
+        .Top => {
+            s.at.small = false
+            s.at.down[page] = 0.0
+            s.at.hungry = true
+            s.at.dry = 0
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Asks for the pictures now in view, and takes those that are ready.
+fn fetch(mut s: State, mut chrome: Chrome) {
+    let .Some(page) = page_of(s.screen) else {
+        s.at.hungry = false
+        return
+    }
+    let want = missing(s, page)
+    if want.is_empty() {
+        s.at.hungry = false
+        return
+    }
+    try {
+        let script = "window.__bloodtuneArt ? window.__bloodtuneArt(${std.json.encode(std.json.encode(want))}) : \"{}\""
+        let got = std.json.decode<Gallery>(evaluate(mut chrome, "", script)?)?
+        // Some never come. Enough waiting, until the page moves again.
+        s.at.dry = if got.images.is_empty() { s.at.dry + 1 } else { 0 }
+        if s.at.dry > 60 { s.at.hungry = false }
+        for image in move got.images { s.page.images.push(move image) }
+    } catch {
+        Down { .. } | std.json.Bad { .. } => s.at.dry += 1,
+    }
+}
+
+/// Looks up the lyrics a service won't give, in the jam's tab, which is on neither
+/// service's page. The answer is fetched on a later step.
+fn look_up_words(mut s: State, mut chrome: Chrome, sites: Sites) {
+    if s.page.lyrics_wanted.is_empty() { return }
+    try {
+        let words = ask_link(mut chrome, sites.link, "__btLyrics", s.page.lyrics_wanted)?
+        if words.is_empty() { return }
+        let _ = evaluate(mut chrome, "", "window.__bloodtuneLyrics(${std.json.encode(words)})")?
+    } catch {
+        Down { .. } => (),
     }
 }
 
@@ -515,7 +643,7 @@ fn sync(mut s: State, mut chrome: Chrome, sites: Sites) {
     try {
         let out = evaluate(mut chrome, "", "window.__btJamGive ? window.__btJamGive() : \"\"")?
         if out.is_empty() { return }
-        let back = ask_link(mut chrome, sites.link, out)?
+        let back = ask_link(mut chrome, sites.link, "__btLink", out)?
         let _ = evaluate(mut chrome, "", "window.__btJamTake(${std.json.encode(back)})")?
         s.linked = s.page.jam.on()
     } catch {
@@ -543,12 +671,17 @@ fn upload(mut s: State, mut window: ui.Window) needs { ui.WindowHost } {
         let rgba = std.enc.base64_decode_vec(text.view_of(), .Standard) catch { _ => continue }
         if rgba.len() != size * height * 4 { continue }
         let key = s.page.images[i].key.clone()
+        s.held += size * height
         s.images.insert(move key, window.upload_image(rgba.view_of(), size, height))
     }
     s.page.images.clear()
-    if s.images.len() > 700 {
+    // About 120 MB of them.
+    if s.images.len() > 900 || s.held > 30_000_000 {
         for id in s.images.values() { window.release_image(id) }
         s.images = Map.new()
+        s.held = 0
+        s.at.hungry = true
+        s.at.dry = 0
         s.forgot = true
     }
     if !s.next_frame.is_empty() {
@@ -572,17 +705,24 @@ fn has_xvfb() -> std.sys.Command {
 /// Takes in what `update.sh` said.
 fn update_news(mut s: State, said: str) {
     if said.is_empty() { return }
-    if said == "available" {
+    if said.starts_with("available") {
+        s.update_from = said["available".len()..said.len()].trim().clone()
         s.update = .Available
         s.update_note = ""
     } else if said == "current" {
-        s.update_note = "You're up to date"
+        s.update_note = CURRENT
     } else if said == "updated" {
         s.update = .Installed
     } else {
         s.update = .Nothing
         s.update_note = said.clone()
     }
+}
+
+test "an update says when it came out" {
+    let s = State {}
+    update_news(mut s, "available Dec 30, 3:23 AM")
+    assert s.update == .Available && s.update_from == "Dec 30, 3:23 AM"
 }
 
 /// Lists the outputs while their screen is up, and switches to a chosen one.
@@ -628,6 +768,7 @@ pub fn main() -> u8 {
                 spotify: setting("BLOODTUNE_SPOTIFY_URL", "https://open.spotify.com/")
                 art_js: std.sys.Fs.read_text("art.js")?
                 jam_js: std.sys.Fs.read_text("jam.js")?
+                pages_js: std.sys.Fs.read_text("pages.js")?
                 link: file_url(setting("PWD", "/"), LINK_PAGE)
                 apple_js: std.sys.Fs.read_text("apple.js")?
                 spotify_js: std.sys.Fs.read_text("spotify.js")?
@@ -680,7 +821,7 @@ pub fn main() -> u8 {
         defer runner.close()
         let jam_code = random_code(6) catch { _ => "" }
         let jam_server = setting("BLOODTUNE_JAM_URL", "wss://0.peerjs.com/peerjs")
-        let state = State { jam_code: jam_code.clone(), jam_server: jam_server.clone(), provider: account.provider, client: account.client.clone(), eq: gains, eq_problem: eq_problem.clone() }
+        let state = State { updated: update_date(), jam_code: jam_code.clone(), jam_server: jam_server.clone(), provider: account.provider, client: account.client.clone(), eq: gains, eq_problem: eq_problem.clone() }
         if account.provider == .Apple { state.going = sites.apple.clone() }
         if account.provider == .Spotify { state.going = sites.spotify.clone() }
         let spec = ui.app.WindowSpec { kind: ui.app.WindowSpec.standard(390.0, 670.0).kind, capacity: 4096 }
@@ -688,8 +829,10 @@ pub fn main() -> u8 {
             sh.window_with(ui.app.MAIN, "Bloodtune", spec)
             sh.every("page", std.time.millis(500), .Tick)
             if now.page.jam.on() || now.linked { sh.every("jam", std.time.millis(200), .Sync) }
+            if now.at.hungry && page_of(now.screen) is .Some(_) { sh.every("art", std.time.millis(90), .Fetch) }
             // Only a playing song moves, so an idle window stays idle.
-            if now.page.playing { sh.every("frame", std.time.millis(33), .Frame) }
+            // and, on a page, only a title too long for the bar.
+            if now.page.playing && (page_of(now.screen) is .None || now.page.title.len() > 24 || now.page.artist.len() > 28) { sh.every("frame", std.time.millis(33), .Frame) }
         }, |_, s, mut v| draw(s, mut v), |mut s, move msg, mut cmds| {
             if msg is .Drag {
                 let _ = Desktop.move_window()
@@ -717,6 +860,10 @@ pub fn main() -> u8 {
                 reopen()
                 cmds.quit()
             }
+            // Sideways steps come from the desktop by another way.
+            let across = if msg is .Wheel { .. } { Desktop.sideways() } else { 0.0 }
+            let msg = if across != 0.0 && msg is .Wheel { x, y, dy, .. } { Msg.Wheel { x, y, dx: across, dy } } else { move msg }
+            if msg is .Tick && s.screen == .Lyrics { look_up_words(mut s, mut chrome, sites) }
             outputs(mut s, msg, since_check)
             // Apple or Spotify shipped something new: see that it all still works.
             let seen = "${s.page.fingerprint}\n"
@@ -801,6 +948,10 @@ pub fn main() -> u8 {
                 }
             }
         }) {
+            if runner.window(ui.app.MAIN) is .Some(info) && info.w > 0.0 {
+                state.at.wide = info.w
+                state.at.tall = info.h
+            }
             if !state.page.images.is_empty() || !state.next_frame.is_empty() {
                 let _ = runner.with_window(ui.app.MAIN) { mut window => upload(mut state, mut window) }
                 runner.invalidate(ui.app.MAIN)
@@ -857,17 +1008,16 @@ test "the jam switch starts and ends one, and a typed code stays a code" {
 test "no button has lost its command in a service's script" {
     provide { std.sys.Host } {
         let apple = std.sys.Fs.read_text("apple.js")?
-        for name in ["search", "library", "play", "toggle", "next", "previous", "shuffle", "repeat", "save", "share", "blend", "autoplay", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "top", "discover", "station", "pick", "check"] {
+        for name in ["search", "library", "play", "toggle", "next", "previous", "shuffle", "repeat", "save", "share", "blend", "autoplay", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "top", "home", "fresh", "radio", "station", "pick", "check"] {
             assert apple.contains("\n    $name: ")
         }
         let shared = std.sys.Fs.read_text("art.js")?
         for name in ["queueNext", "queueLast", "remove", "move", "clear"] { assert shared.contains("\n      $name: ") }
         let spotify = std.sys.Fs.read_text("spotify.js")?
-        for name in ["playFound", "playListed", "playChart", "playFavorite", "playLike"] {
-            assert apple.contains("commands.$name = ")
+        for name in ["playFound", "playListed", "playChart", "playFavorite", "playCard"] {
+            assert apple.contains("commands.$name = ") && spotify.contains("commands.$name = ")
         }
-        // Spotify has no autoplay or blend, and the window hides those two.
-        for name in ["search", "library", "play", "toggle", "next", "previous", "shuffle", "repeat", "save", "share", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "top", "discover", "pick", "check"] {
+        for name in ["search", "library", "play", "toggle", "next", "previous", "shuffle", "repeat", "save", "share", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "top", "home", "fresh", "radio", "station", "pick", "blend", "autoplay", "check"] {
             assert spotify.contains("\n    $name: ")
         }
     }

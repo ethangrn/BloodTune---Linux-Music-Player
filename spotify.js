@@ -9,9 +9,9 @@
     token: "https://accounts.spotify.com/api/token",
   }
   const REDIRECT = "http://127.0.0.1:8788/callback"
-  const SCOPES = "user-read-playback-state user-modify-playback-state user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-top-read"
+  const SCOPES = "user-read-playback-state user-modify-playback-state user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-top-read user-read-recently-played"
 
-  const state = { results: [], playlists: [], favorites: [], favoritesLabel: "", picks: [], charts: [], likeArtists: [], likeSongs: [], discovered: 0, found: [], listing: [], shown: null, artists: [], albums: [], artist: null, copy: "", error: "", busy: false, loaded: false, player: null, seen: 0, connecting: false }
+  const state = { results: [], playlists: [], favorites: [], favoritesLabel: "", charts: [], found: [], listing: [], shown: null, artists: [], albums: [], artist: null, copy: "", error: "", busy: false, loaded: false, player: null, seen: 0, connecting: false }
   const saved = new Set()
   const stored = () => JSON.parse(localStorage.getItem("bloodtune") || "{}")
   const store = (more) => localStorage.setItem("bloodtune", JSON.stringify({ ...stored(), ...more }))
@@ -116,15 +116,50 @@
   const skip = async () => {
     if (!queue.changed) return api("POST", "/me/player/next")
     if (queue.next()) return jump(queue.at() + 1)
+    if (autoplay && (await goOn())) return
     if (state.player?.repeat_state === "context" && state.results.length) return jump(0)
     queue.fresh(queue.at())
     return api("PUT", "/me/player/pause")
   }
+  // Autoplay: at the end of the queue, more by the same artist and in the same vein.
+  let autoplay = false
+  const goOn = async () => {
+    const item = state.player?.item
+    if (!item) return false
+    const who = item.artists[0]
+    const genre = (await api("GET", "/artists/" + who.id).catch(() => null))?.genres?.[0]
+    const got = await Promise.all([stationSongs("artist", who.name), genre ? stationSongs("genre", genre) : []])
+    const more = mixed(got.flat().filter((s) => !state.results.some((r) => r.id === s.id))).slice(0, 25)
+    if (!more.length) return false
+    const at = state.results.length
+    state.results = [...state.results, ...more]
+    await jump(at)
+    return true
+  }
+
+  // Auto blend: the end of a song is turned down and the next one up. Spotify
+  // takes a volume change about once a second, so it goes in steps.
+  const blend = { on: false, volume: 100, level: 1, busy: false }
+  const fadeTo = async (level) => {
+    blend.level = level
+    await api("PUT", "/me/player/volume", { volume_percent: Math.round(blend.volume * level) })
+  }
+  const fade = (left, at) => {
+    if (!blend.on || away || blend.busy || !state.player?.is_playing) return
+    const level = left < 6000 ? Math.max(0.15, left / 6000) : at < 4000 ? Math.max(0.3, at / 4000) : 1
+    if (Math.abs(level - blend.level) < 0.12 && !(level === 1 && blend.level < 1)) return
+    blend.busy = true
+    fadeTo(level).catch(() => {}).then(() => { setTimeout(() => { blend.busy = false }, 900) })
+  }
+
   let leading = false
   const lead = (left) => {
-    if (!queue.changed || leading || !state.player?.is_playing || left > 900 || state.player.repeat_state === "track") return
+    // Playing along with a jam, the host's queue decides.
+    if (away) return
+    const last = autoplay && !queue.next()
+    if (!(queue.changed || last) || leading || !state.player?.is_playing || left > 900 || state.player.repeat_state === "track") return
     leading = true
-    run(skip).then(() => { setTimeout(() => { leading = false }, 2500) })
+    run(last ? async () => { if (!(await goOn())) await skip() } : skip).then(() => { setTimeout(() => { leading = false }, 2500) })
   }
 
   const reorder = async () => {
@@ -161,24 +196,113 @@
     }
   }
 
-  // The Discover page. Spotify keeps its stations and recommendations from new
-  // apps, so this looks for others in the genres of the artists you play most.
-  const findNew = async () => {
-    const fresh = await api("GET", "/search", { q: "tag:new", type: "album", limit: 9 })
-    state.picks = named(fresh.albums.items)
-    const mine = (await api("GET", "/me/top/artists", { limit: 50 })).items
-    const known = new Set(mine.map((a) => a.id))
-    const genres = [...new Set(mine.flatMap((a) => a.genres || []))].slice(0, 4)
-    const artists = []
-    const tracks = []
-    for (const genre of genres) {
-      const got = await api("GET", "/search", { q: 'genre:"' + genre + '"', type: "track,artist", limit: 10 })
-      artists.push(...(got.artists?.items || []).filter((a) => a && !known.has(a.id) && known.add(a.id)).slice(0, 3))
-      tracks.push(...(got.tracks?.items || []).filter((t) => t && !tracks.some((o) => o.id === t.id) &&
-        !t.artists.some((a) => mine.some((o) => o.id === a.id))).slice(0, 4))
+  const { makePages, section } = window.__btPages
+  const pages = makePages()
+  const names = (list) => (list || []).map((a) => a.name).join(", ")
+  const image = (x) => x?.images?.[0]?.url || ""
+  const albumCard = (a, label = "") => a && ({
+    key: "albums:" + a.id, name: a.name, by: names(a.artists), note: names(a.artists), art: image(a),
+    label: label || (Date.now() - Date.parse(a.release_date) < 60 * 86400000 ? "New Release" : "Picked for You"),
+  })
+  const songCard = (t) => {
+    const song = songs([t])[0]
+    return { key: "songs:" + t.id, name: t.name, by: song.artist, art: picture(t, 640), explicit: t.explicit, song }
+  }
+  const artistCard = (a) => ({ key: "artists:" + a.id, name: a.name, by: "Artist", art: image(a) })
+  const playlistCard = (p) => ({
+    key: "playlists:" + p.id, name: p.name, by: p.owner?.display_name || "Playlist", label: "Your Playlist",
+    note: String(p.description || "").replace(/<[^>]*>/g, ""), art: image(p),
+  })
+  // Spotify gives apps no stations, so these are made here: songs by an artist, or
+  // of a genre, in no order.
+  const artistStation = (a) => ({ ...artistCard(a), key: "stations:artist:" + a.name, by: "Radio Station", label: "Featuring " + a.name })
+  const genreStation = (genre, art) => ({ key: "stations:genre:" + genre, name: capital(genre), by: "Radio Station", art })
+  const capital = (text) => text.replace(/(^|[\s-])\S/g, (c) => c.toUpperCase())
+  const albumsOf = (tracks) => tracks.map((t) => t?.album).filter(Boolean)
+
+  // Spotify keeps its own Home from apps, so this one is put together from what
+  // you play. Any part it refuses is left out.
+  const findHome = async () => {
+    let failed = null
+    const part = async (work, none = []) => { try { return await work() } catch (e) { failed = e; return none } }
+    const items = async (path, params) => ((await api("GET", path, params)).items || []).filter(Boolean)
+    const search = async (q, type) => ((await api("GET", "/search", { q, type, limit: 10 }))[type + "s"]?.items || []).filter(Boolean)
+    const [artists, lately, always, recent, lists, fresh] = await Promise.all([
+      part(() => items("/me/top/artists", { limit: 20 })),
+      part(() => items("/me/top/tracks", { time_range: "short_term", limit: 20 })),
+      part(() => items("/me/top/tracks", { time_range: "long_term", limit: 40 })),
+      part(async () => (await items("/me/player/recently-played", { limit: 40 })).map((i) => i.track)),
+      part(() => items("/me/playlists", { limit: 20 })),
+      part(() => search("tag:new", "album")),
+    ])
+    const known = new Set([...artists, ...lately.flatMap((t) => t.artists), ...always.flatMap((t) => t.artists)].map((a) => a.id))
+    const heard = new Set([...lately, ...always].map((t) => t.id))
+    const newer = lately.filter((t) => !always.some((o) => o.id === t.id))
+    const older = always.filter((t) => !lately.some((o) => o.id === t.id))
+    const genres = [...new Set(artists.flatMap((a) => a.genres || []))].slice(0, 3)
+    const from = await Promise.all(artists.slice(0, 2).map((a) =>
+      part(() => items("/artists/" + a.id + "/albums", { include_groups: "album,single", limit: 10 }))))
+    const byGenre = await Promise.all(genres.map((g) => part(() => search('genre:"' + g + '"', "track"))))
+    const others = byGenre.flat().filter((t) => !heard.has(t.id) && !t.artists.some((a) => known.has(a.id)))
+    const strangers = genres.length ? (await part(() => search('genre:"' + genres[0] + '"', "artist"))).filter((a) => !known.has(a.id)) : []
+
+    const picks = []
+    const best = [artists.slice(0, 2).map((a) => ({ ...artistStation(a), name: a.name + " Station" })), from.map((l) => albumCard(l[0])), lists.slice(0, 3).map(playlistCard),
+      fresh.slice(0, 2).map((a) => albumCard(a)), albumsOf(newer).slice(0, 2).map((a) => albumCard(a))]
+    for (let n = 0; n < 3; n++) picks.push(...best.map((l) => l[n]).filter(Boolean))
+    const genreRow = (n) => genres[n] && section(capital(genres[n]), "small", albumsOf(byGenre[n]).map((a) => albumCard(a)))
+    const more = (n) => artists[n] && { ...section("More From " + artists[n].name, "small", (from[n] || []).map((a) => albumCard(a))), icon: image(artists[n]) }
+    const rows = [
+      section("Top Picks for You", "big", picks),
+      section("Recently Played", "small", albumsOf(recent).map((a) => albumCard(a))),
+      more(0),
+      section("Your Playlists", "big", lists.map(playlistCard)),
+      genreRow(0),
+      section("Stations for You", "small", stationsFor(artists, genres, byGenre)),
+      section("Back In Rotation", "small", older.map(songCard)),
+      section("New Releases for You", "small", fresh.map((a) => albumCard(a))),
+      more(1), genreRow(1),
+      section("Favorite Artists", "round", artists.map(artistStation)),
+      section("Your Top Music", "small", always.map(songCard)),
+      section("Artists You Might Like", "round", strangers.map(artistCard)),
+      section("Songs You Might Like", "small", others.map(songCard)),
+    ].filter(Boolean)
+    pages.set("home", rows)
+    if (failed && !pages.home.length) throw failed
+  }
+  const stationsFor = (artists, genres, byGenre) => [
+    { key: "stations:mine:", name: "Your Station", by: "Radio Station", art: image(artists[0]) },
+    ...genres.map((g, n) => genreStation(g, picture(byGenre[n]?.[0], 640))),
+  ]
+
+  const homeRow = (title) => pages.home.find((r) => r.title === title)
+  const findFresh = async () => {
+    const more = await Promise.all([0, 10, 20].map((offset) => api("GET", "/search", { q: "tag:new", type: "album", limit: 10, offset }).catch(() => null)))
+    const albums = more.flatMap((g) => g?.albums?.items || []).filter(Boolean)
+    pages.set("new", [
+      section("New This Week", "big", albums.slice(0, 8).map((a) => albumCard(a, "New Release"))),
+      section("More New Albums", "small", albums.slice(8).map((a) => albumCard(a))),
+      homeRow("Songs You Might Like"), homeRow("Artists You Might Like"),
+    ].filter(Boolean).map((r) => ({ ...r })))
+  }
+  const findRadio = async () => {
+    pages.set("radio", [homeRow("Stations for You"), homeRow("Favorite Artists")].filter(Boolean).map((r) => ({ ...r })))
+  }
+
+  // Songs for a station: `kind` is "mine", "artist" or "genre".
+  const stationSongs = async (kind, name) => {
+    if (kind === "mine") {
+      const got = await Promise.all(["short_term", "medium_term", "long_term"].map((time_range) => api("GET", "/me/top/tracks", { time_range, limit: 30 })))
+      return songs(got.flatMap((g) => g.items))
     }
-    state.likeArtists = named(artists).slice(0, 9)
-    state.likeSongs = songs(tracks)
+    const q = kind + ':"' + name.replace(/"/g, "") + '"'
+    const got = await Promise.all([0, 10, 20, 30].map((offset) => api("GET", "/search", { q, type: "track", limit: 10, offset }).catch(() => null)))
+    return songs(got.flatMap((g) => g?.tracks?.items || []))
+  }
+  const mixed = (list) => {
+    const seen = new Set()
+    const once = list.filter((s) => !seen.has(s.id) && seen.add(s.id))
+    return once.length ? shuffled(once, Math.floor(Math.random() * once.length)) : []
   }
 
   // The playlist or album whose page is being filled.
@@ -190,6 +314,25 @@
 
   // Typing starts a search each time it pauses; only the newest may answer.
   let searches = 0
+
+  // A page is found once, and again when an hour old.
+  const filled = {}
+  const fill = (name, find) => {
+    // Said again, for an app that was opened after the page was.
+    if (Date.now() - (filled[name] || 0) < 3600000) return void pages.rev++
+    filled[name] = Date.now()
+    run(async () => {
+      try {
+        // The others take rows from Home.
+        if (name !== "home" && !pages.home.length) await findHome()
+        await find()
+      } catch (e) {
+        // Tried again before long.
+        filled[name] = Date.now() - 3580000
+        throw e
+      }
+    })
+  }
 
   const { health, runChecks, need, fingerprint } = window.__btHealth
   const check = () => {
@@ -208,11 +351,22 @@
         album = need(got.items, "albums")[0].id
       }],
       ["Albums", async () => need((await api("GET", "/albums/" + album)).tracks?.items, "tracks") && ""],
-      ["Discover", async () => {
+      ["Home", async () => {
         need((await api("GET", "/search", { q: "tag:new", type: "album", limit: 5 })).albums?.items, "releases")
         need((await api("GET", "/me/top/tracks", { limit: 5 })).items, "top songs")
       }],
     ])
+  }
+
+  const listPlaylist = async (id) => {
+    const tracks = []
+    for (let offset = 0; offset < 500; offset += 50) {
+      const got = await api("GET", "/playlists/" + encodeURIComponent(id) + "/items", { limit: 50, offset })
+      // Spotify renamed `track` to `item` here; accept either.
+      tracks.push(...got.items.map((i) => i.item || i.track).filter((t) => t?.album))
+      if (!got.next) break
+    }
+    state.listing = songs(tracks)
   }
 
   const commands = {
@@ -235,18 +389,21 @@
       const top = await api("GET", "/me/top/tracks", { time_range: "long_term", limit: 25 })
       state.charts = songs(top.items)
     }),
-    discover: () => {
-      if (Date.now() - state.discovered < 3600000) return
-      state.discovered = Date.now()
-      run(async () => {
-        try { await findNew() } catch (e) {
-          state.discovered = 0
-          throw e
-        }
-      })
-    },
-    pick: (id) => run(async () => {
-      show(id, state.picks)
+    home: () => fill("home", findHome),
+    fresh: () => fill("new", findFresh),
+    radio: () => fill("radio", findRadio),
+    station: (id) => run(async () => {
+      const [kind, ...name] = id.split(":")
+      const list = mixed(await stationSongs(kind, name.join(":")))
+      if (!list.length) throw new Error("Nothing to play for this station")
+      state.results = list
+      await jump(0)
+    }),
+    pick: (key) => run(async () => {
+      const [type, id] = key.split(":")
+      const card = pages.find(key)
+      show(id, card ? [{ id, name: card.name, art: card.art }] : [])
+      if (type === "playlists") return listPlaylist(id)
       const album = await api("GET", "/albums/" + encodeURIComponent(id))
       state.listing = songs(album.tracks.items.map((t) => ({ ...t, album })))
     }),
@@ -278,7 +435,10 @@
       return queue.at() > 0 ? jump(queue.at() - 1) : api("PUT", "/me/player/seek", { position_ms: 0 })
     }),
     seek: (second) => run(() => api("PUT", "/me/player/seek", { position_ms: Number(second) * 1000 })),
-    volume: (percent) => run(() => api("PUT", "/me/player/volume", { volume_percent: percent })),
+    volume: (percent) => run(() => {
+      blend.volume = Number(percent)
+      return fadeTo(1)
+    }),
     shuffle: () => run(async () => {
       shuffle = !shuffle
       // Ordered here, so the list shows it; Spotify's own shuffle stays off.
@@ -312,14 +472,14 @@
     }),
     open: (id) => run(async () => {
       show(id, state.playlists)
-      const tracks = []
-      for (let offset = 0; offset < 500; offset += 50) {
-        const got = await api("GET", "/playlists/" + encodeURIComponent(id) + "/items", { limit: 50, offset })
-        // Spotify renamed `track` to `item` here; accept either.
-        tracks.push(...got.items.map((i) => i.item || i.track).filter((t) => t?.album))
-        if (!got.next) break
-      }
-      state.listing = songs(tracks)
+      await listPlaylist(id)
+    }),
+    autoplay: () => run(() => { autoplay = !autoplay }),
+    blend: () => run(async () => {
+      blend.on = !blend.on
+      if (blend.on) blend.volume = state.player?.device?.volume_percent ?? 100
+      else if (blend.level < 1) await fadeTo(1)
+      state.error = blend.on ? "Auto blend on: songs fade into each other" : "Auto blend off"
     }),
   }
 
@@ -338,9 +498,11 @@
     state.results = [...state.charts]
     commands.play(index)
   }
-  commands.playLike = (index) => {
-    state.results = [...state.likeSongs]
-    commands.play(index)
+  commands.playCard = (key) => {
+    const { list, at } = pages.songs(key)
+    if (at < 0) return
+    state.results = [...list]
+    commands.play(at)
   }
   commands.playListed = (index) => {
     state.results = [...state.listing]
@@ -352,6 +514,15 @@
   })
 
   const { makeJam, makeFollower, sameSong } = window.__btJam
+  const { nearby } = window.__btWords
+  const words = { id: "", lines: [] }
+  window.__bloodtuneLyrics = (text) => {
+    const { id, lrc } = JSON.parse(text)
+    const lines = String(lrc).split("\n").map((line) => /^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/.exec(line)).filter(Boolean)
+      .map(([, m, s, words]) => ({ at: Number(m) * 60 + Number(s), text: words }))
+    Object.assign(words, { id, lines })
+    return ""
+  }
   const playhead = () => {
     const p = state.player
     return p ? (p.progress_ms + (p.is_playing ? Date.now() - p.read : 0)) / 1000 : 0
@@ -393,7 +564,7 @@
     failed: (why) => { state.error = why },
   }, 1.2)
   const party = makeJam({
-    service: "spotify", state, queue, commands, find: findSong,
+    service: "spotify", state, queue, pages, commands, find: findSong,
     now: () => {
       const p = state.player, item = p?.item
       return {
@@ -425,7 +596,11 @@
     const duration = Math.floor((item?.duration_ms || 0) / 1000)
     const moved = p?.is_playing ? Date.now() - p.read : 0
     const cover = picture(item, 640)
-    if (item) lead(item.duration_ms - (p.progress_ms || 0) - moved)
+    if (item) {
+      const at = (p.progress_ms || 0) + moved
+      lead(item.duration_ms - at)
+      fade(item.duration_ms - at, at)
+    }
     return JSON.stringify(party.dress({
       ready: true,
       signed_in: signedIn,
@@ -447,13 +622,10 @@
       })),
       found: state.found.map(row),
       listing: state.listing.map(row),
-      picks_label: "New releases",
       charts_label: "Your top songs",
       charts_note: "From Spotify, over about a year",
-      like_artists: state.likeArtists.map((a) => ({ id: a.id, name: a.name, art: wantArt(a.art, 192) })),
-      like_songs: state.likeSongs.map(row),
+      ...pages.news(),
       listing_name: state.shown?.name || "",
-      picks: state.picks.map((p) => ({ id: p.id, name: p.name, art: wantArt(p.art, 192) })),
       charts: state.charts.map(row),
       favorites: state.favorites.map(row),
       favorites_label: state.favoritesLabel,
@@ -468,10 +640,14 @@
       shuffle,
       repeat: { off: 0, track: 1, context: 2 }[p?.repeat_state] || 0,
       saved: saved.has(item?.id),
-      volume: p?.device?.volume_percent ?? 100,
+      volume: blend.on ? blend.volume : p?.device?.volume_percent ?? 100,
+      autoplay,
+      blend: blend.on,
       jam_added: jam.added,
-      lyrics: [],
-      lyrics_note: "Spotify doesn't share lyrics with apps",
+      lyrics: words.lines.length ? nearby(words.lines, playhead()) : [],
+      lyrics_note: !item ? "Play a song to see its lyrics" : words.id !== item.id ? "Loading lyrics" : words.lines.length ? "" : "No lyrics for this song",
+      // Spotify keeps lyrics from apps, so the app looks this song up elsewhere.
+      lyrics_wanted: item && words.id !== item.id ? JSON.stringify({ id: item.id, title: item.name, artist: item.artists[0]?.name || "", album: item.album?.name || "", seconds: duration }) : "",
     }, wantArt, wantBackdrop, row))
   }
 

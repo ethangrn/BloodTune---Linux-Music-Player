@@ -2,7 +2,7 @@
 // on a timer; it must return at once, so slow work is started and left running.
 (() => {
   if (window.__bloodtune) return
-  const state = { results: [], playlists: [], favorites: [], favoritesLabel: "", picks: [], charts: [], chartsLabel: "", chartsNote: "", stations: [], likeArtists: [], likeSongs: [], discovered: 0, found: [], listing: [], shown: null, artists: [], albums: [], artist: null, copy: "", error: "", busy: false, loaded: false }
+  const state = { results: [], playlists: [], favorites: [], favoritesLabel: "", charts: [], chartsLabel: "", chartsNote: "", found: [], listing: [], shown: null, artists: [], albums: [], artist: null, copy: "", error: "", busy: false, loaded: false }
   const saved = new Set()
 
   // Time-synced lyrics for the current song, fetched once per song.
@@ -22,30 +22,7 @@
     }
   }
 
-  // The window has no text wrapping, so long lines are broken into rows here.
-  const ruler = document.createElement("canvas").getContext?.("2d")
-  const rowsOf = (text) => {
-    if (ruler) ruler.font = "700 19px 'Noto Sans', sans-serif"
-    const wide = (words) => (ruler?.measureText(words).width ?? words.length * 10.5)
-    const rows = []
-    for (const word of text.split(/\s+/).filter(Boolean)) {
-      const longer = rows.length ? rows[rows.length - 1] + " " + word : word
-      if (rows.length && wide(longer) <= 300) rows[rows.length - 1] = longer
-      else rows.push(word)
-    }
-    return rows
-  }
-
-  // The lines around the one being sung. Each keeps its number, so the window
-  // can slide them into their new places.
-  const nearby = (time) => {
-    let now = -1
-    while (now + 1 < lyrics.lines.length && lyrics.lines[now + 1].at <= time) now++
-    const from = Math.max(0, now - 2)
-    return lyrics.lines.slice(from, from + 9).map((line, i) => ({
-      n: from + i, now: from + i === now, rows: rowsOf(line.text || "..."),
-    }))
-  }
+  const { nearby } = window.__btWords
   const mk = () => window.MusicKit?.getInstance?.()
 
   const { art, wantArt, artUrl, wantBackdrop, toPixels } = window.__btArt
@@ -168,33 +145,97 @@
     return got
   }
 
-  // The Discover page. Its parts are found separately, so one that Apple won't
-  // give leaves the rest.
-  const findNew = async (m) => {
+  const { makePages, section } = window.__btPages
+  const pages = makePages()
+
+  // One thing Apple recommends, as a card. What it can't show or play is left out.
+  const cardOf = (i) => {
+    const a = i?.attributes
+    const type = String(i?.type || "").replace(/^library-/, "")
+    if (!a?.name || !/^(albums|playlists|stations|artists|songs)$/.test(type)) return null
+    const age = (Date.now() - Date.parse(a.releaseDate)) / 86400000
+    const words = a.plainEditorialNotes || a.editorialNotes || a.description || {}
+    const like = /^(.+) & similar/i.exec(a.name)
+    const label = i.meta?.reason?.stringForDisplay ||
+      (type === "stations" ? (like ? "Featuring " + like[1] : "Made for You")
+        : type === "playlists" ? (a.playlistType === "personal-mix" ? "Made for You" : "Our Playlist for You")
+          : age >= 0 && age < 60 ? "New Release" : "Picked for You")
+    return {
+      key: i.type + ":" + i.id, name: a.name, label,
+      by: { stations: "Radio Station", artists: "Artist", playlists: a.curatorName || "Playlist" }[type] || a.artistName || "",
+      note: type === "albums" || type === "songs" ? a.artistName : a.artistNames ? a.artistNames + ", and more" : String(words.short || words.standard || "").replace(/<[^>]*>/g, ""),
+      art: artUrl(a.artwork?.url, 480), tint: a.artwork?.bgColor, explicit: a.contentRating === "explicit",
+      song: type === "songs" ? songs([i])[0] : null,
+    }
+  }
+  const cardsOf = (list) => (list || []).map(cardOf).filter(Boolean)
+  const kindOf = (title, cards, shelf = "") => {
+    if (cards.every((c) => c.key.startsWith("artists:"))) return "round"
+    return /^(top picks|playlists made for you|made for you|replay)/i.test(title) || /hero|notes/i.test(shelf) ? "big" : "small"
+  }
+  // Apple's recommendations come as named rows, and sometimes as groups of them.
+  const rowsFrom = (list) => (list || []).flatMap((group) => {
+    const a = group.attributes || {}
+    const title = a.title?.stringForDisplay || ""
+    const inner = group.relationships?.recommendations?.data
+    if (inner?.length) return rowsFrom(inner.map((r) => ({ ...r, attributes: { ...r.attributes, title: r.attributes?.title || a.title } })))
+    const cards = cardsOf(group.relationships?.contents?.data)
+    if (!cards.length) return []
+    const made = section(title, kindOf(title, cards, a.display?.kind), cards)
+    const about = group.relationships?.["primary-content"]?.data?.[0]
+    if (made.over) made.icon = artUrl(about?.attributes?.artwork?.url, 144)
+    return [made]
+  })
+
+  // Home is Apple's own Home, in Apple's order. Its other parts are found
+  // separately, so one that Apple won't give leaves the rest.
+  const findHome = async (m) => {
     const catalog = "/v1/catalog/" + m.storefrontId
-    const get = async (path, params) => (await m.api.music(path, params)).data.data || []
+    const get = async (path, params) => (await m.api.music(path, params)).data
     let failed = null
     const part = async (work) => { try { return await work() } catch (e) { failed = e } }
-    const tile = (i) => ({ id: i.type + ":" + i.id, name: i.attributes?.name || "", art: artUrl(i.attributes?.artwork?.url, 192) })
+    const ask = (params) => part(async () => rowsFrom((await get("/v1/me/recommendations", params)).data))
+
+    // Asked for the way Apple's web player does, which gives more rows; and if
+    // that is refused, the way its documentation says.
+    let rows = await ask({
+      name: "listen-now", platform: "web", with: "library", "omit[resource]": "autos", extend: "plainEditorialNotes",
+      "extend[playlists]": "artistNames", "include[personal-recommendation]": "primary-content",
+      types: "albums,artists,library-albums,library-playlists,playlists,stations",
+      timezone: new Date().toString().match(/GMT([+-]\d\d)(\d\d)/)?.slice(1).join(":") || "+00:00",
+    }) || []
+    if (rows.length < 3) {
+      const plain = await ask() || []
+      if (plain.length > rows.length) rows = plain
+    }
+    if (rows.length) pages.set("home", [...rows])
+
+    const has = (title) => rows.some((r) => title.test(r.title))
+    if (!has(/recently played/i)) {
+      const recent = cardsOf((await part(() => get("/v1/me/recent/played", { limit: 10 })))?.data)
+      if (recent.length) rows.splice(/^top picks/i.test(rows[0]?.title) ? 1 : 0, 0, section("Recently Played", "small", recent))
+    }
+    const { songs: topSongs, artists: topArtists } = await loadReplay(m)
+    if (!has(/favou?rite artists/i) && topArtists.length)
+      rows.push(section("Favorite Artists", "round", topArtists.map((a) => ({ key: "artists:" + a.id, name: a.name, by: "Artist", art: a.art }))))
+    if (!has(/^replay/i) && topSongs.length)
+      rows.push(section("Replay: Your Top Music", "small", topSongs.map(songCard)))
+    if (rows.length) pages.set("home", [...rows])
+    await alike(m, part, topSongs, topArtists, rows)
+    pages.set("home", rows)
+    if (failed && !rows.length) throw failed
+  }
+  const songCard = (s) => ({ key: "songs:" + s.id, name: s.title, by: s.artist, art: s.art.replace(/144x144/, "480x480"), song: s })
+
+  // Artists like the ones you play most, and their best songs.
+  const alike = async (m, part, topSongs, topArtists, rows) => {
+    const catalog = "/v1/catalog/" + m.storefrontId
+    const get = async (path, params) => (await m.api.music(path, params)).data.data || []
     const once = (list) => {
       const seen = new Set()
       return list.filter((i) => i?.id && !seen.has(i.id) && seen.add(i.id))
     }
-
-    await Promise.all([
-      part(async () => {
-        const mine = await get(catalog + "/stations", { "filter[identity]": "personal" })
-        state.stations = once([...named(mine), ...state.stations]).slice(0, 6)
-      }),
-      part(async () => {
-        const items = once((await get("/v1/me/recommendations")).flatMap((group) => group.relationships?.contents?.data || []))
-        state.picks = items.filter((i) => /^(albums|playlists)$/.test(i.type)).slice(0, 9).map(tile)
-        state.stations = once([...state.stations, ...named(items.filter((i) => i.type === "stations"))]).slice(0, 6)
-      }),
-    ])
-
     // Who you listen to: Replay's artists, or those of the songs played lately.
-    const { songs: topSongs, artists: topArtists } = await loadReplay(m)
     const recent = await part(async () => songs(await get("/v1/me/recent/played/tracks", { limit: 30 }))) || []
     const heard = [...topSongs, ...played(), ...recent]
     let seeds = topArtists.slice(0, 6)
@@ -220,17 +261,37 @@
       })
     })))
     const suggested = [...votes.values()].sort((a, b) => b.score - a.score).slice(0, 12)
-    state.likeArtists = suggested.slice(0, 9)
+    if (suggested.length) rows.push(section("Artists You Might Like", "round", suggested.map((a) => ({ key: "artists:" + a.id, name: a.name, by: "Artist", art: a.art }))))
 
     // Two of each one's best, first picks first.
     const mine = new Set(heard.map((s) => (s.title + "|" + s.artist).toLowerCase()))
     const best = await Promise.all(suggested.map((a) => part(async () =>
       songs(await get(catalog + "/artists/" + a.id + "/view/top-songs", { limit: 5 }))
         .filter((s) => !mine.has((s.title + "|" + s.artist).toLowerCase())))))
-    state.likeSongs = once([0, 1].flatMap((n) => best.map((list) => list?.[n]))).slice(0, 20)
+    const fresh = once([0, 1].flatMap((n) => best.map((list) => list?.[n]))).slice(0, 20)
+    if (fresh.length) rows.push(section("Songs You Might Like", "small", fresh.map(songCard)))
+  }
 
-    const nothing = !state.stations.length && !state.picks.length && !state.likeArtists.length
-    if (failed && nothing) throw failed
+  // What is new for everyone, after what is new for you.
+  const findCharts = async (m) => {
+    const got = (await m.api.music("/v1/catalog/" + m.storefrontId + "/charts", { types: "albums,playlists,songs", limit: 20 })).data.results || {}
+    const row = (chart) => section(chart.name, "small", cardsOf(chart.data))
+    pages.set("new", [
+      ...pages.home.filter((r) => /new release|new music/i.test(r.title)),
+      ...[...(got.playlists || []), ...(got.songs || []), ...(got.albums || [])].map(row),
+    ])
+  }
+
+  const findRadio = async (m) => {
+    const path = "/v1/catalog/" + m.storefrontId + "/stations"
+    const get = async (params) => {
+      try { return cardsOf((await m.api.music(path, params)).data.data) } catch (e) { return [] }
+    }
+    const mine = await get({ "filter[identity]": "personal" })
+    const live = await get({ "filter[featured]": "apple-music-live-radio" })
+    const rows = pages.home.filter((r) => r.cards.every((c) => c.key.startsWith("stations:")))
+    if (!rows.some((r) => r.cards.some((c) => c.key === mine[0]?.key))) rows.unshift(section("Stations for You", "small", mine))
+    pages.set("radio", [...rows, section("Live Radio", "big", live.map((c) => ({ ...c, label: "Live" })))])
   }
 
   // The playlist or album whose page is being filled.
@@ -262,18 +323,40 @@
         album = need((await get(catalog + "/artists/" + artist + "/albums", { limit: 5 })).data, "albums")[0].id
       }],
       ["Albums", async () => need((await get(catalog + "/albums/" + album + "/tracks", { limit: 5 })).data, "tracks") && ""],
-      ["Discover", async () => {
-        need((await get("/v1/me/recommendations")).data, "picks")
+      ["Home", async () => {
+        need(rowsFrom((await get("/v1/me/recommendations")).data), "rows")
         need((await get(catalog + "/artists/" + artist + "/view/similar-artists", { limit: 5 })).data, "similar artists")
       }],
-      ["Your station", async () => {
+      ["Radio", async () => {
         need((await get(catalog + "/stations", { "filter[identity]": "personal" })).data, "station")
+      }],
+      ["New", async () => {
+        need((await get(catalog + "/charts", { types: "albums", limit: 5 })).results?.albums?.[0]?.data, "charts")
       }],
       ["Lyrics", async () => {
         const got = await get(catalog + "/songs/" + song + "/lyrics")
         need(got.data?.[0]?.attributes?.ttml, "lyrics")
       }],
     ])
+  }
+
+  // A page is found once, and again when an hour old.
+  const filled = {}
+  const fill = (name, find) => {
+    // Said again, for an app that was opened after the page was.
+    if (Date.now() - (filled[name] || 0) < 3600000) return void pages.rev++
+    filled[name] = Date.now()
+    run(async (m) => {
+      try {
+        // The others take rows from Home.
+        if (name !== "home" && !pages.home.length) await findHome(m).catch(() => {})
+        await find(m)
+      } catch (e) {
+        // Tried again before long.
+        filled[name] = Date.now() - 3580000
+        throw e
+      }
+    })
   }
 
   const commands = {
@@ -317,16 +400,9 @@
       state.chartsLabel = "Recently played"
       state.chartsNote = "Your top songs show up as you listen"
     }),
-    discover: () => {
-      if (Date.now() - state.discovered < 3600000) return
-      state.discovered = Date.now()
-      run(async (m) => {
-        try { await findNew(m) } catch (e) {
-          state.discovered = 0
-          throw e
-        }
-      })
-    },
+    home: () => fill("home", findHome),
+    fresh: () => fill("new", findCharts),
+    radio: () => fill("radio", findRadio),
     station: (id) => run(async (m) => {
       // The station picks its own songs, so the list is not in charge any more.
       state.results = []
@@ -336,8 +412,10 @@
     }),
     pick: (key) => run(async (m) => {
       const [type, id] = key.split(":")
-      show(key, state.picks)
-      const res = await m.api.music("/v1/catalog/" + m.storefrontId + "/" + type + "/" + id + "/tracks", { limit: 100 })
+      const card = pages.find(key)
+      show(id, card ? [{ id, name: card.name, art: card.art }] : [])
+      const path = type.startsWith("library-") ? "/v1/me/library/" + type.slice(8) : "/v1/catalog/" + m.storefrontId + "/" + type
+      const res = await m.api.music(path + "/" + id + "/tracks", { limit: 100 })
       state.listing = songs(res.data.data)
     }),
     album: (id) => run(async (m) => {
@@ -664,9 +742,11 @@
     state.results = [...state.charts]
     commands.play(index)
   }
-  commands.playLike = (index) => {
-    state.results = [...state.likeSongs]
-    commands.play(index)
+  commands.playCard = (key) => {
+    const { list, at } = pages.songs(key)
+    if (at < 0) return
+    state.results = [...list]
+    commands.play(at)
   }
   commands.playListed = (index) => {
     state.results = [...state.listing]
@@ -676,8 +756,6 @@
   const row = (s, i) => ({
     id: s.id, title: s.title, artist: s.artist, art: i < 150 ? wantArt(s.art, 96) : "", seconds: s.seconds,
   })
-
-  const card = (a) => ({ id: a.id, name: a.name, art: wantArt(a.art, 192) })
 
   // The player may only tell the time to the second. The sound itself knows it
   // better, or else the moment the second changed does.
@@ -741,7 +819,7 @@
     failed: (why) => { state.error = why },
   })
   const party = makeJam({
-    service: "apple", state, queue, commands, find: findSong,
+    service: "apple", state, queue, pages, commands, find: findSong,
     now: () => {
       const m = mk()
       const item = m?.nowPlayingItem
@@ -814,14 +892,10 @@
       checking: health.running,
       found: state.found.map(row),
       listing: state.listing.map(row),
-      picks_label: "Made for you",
       charts_label: state.chartsLabel,
       charts_note: state.chartsNote,
-      stations: state.stations.map(card),
-      like_artists: state.likeArtists.map(card),
-      like_songs: state.likeSongs.map(row),
+      ...pages.news(),
       listing_name: state.shown?.name || "",
-      picks: state.picks.map((p) => ({ id: p.id, name: p.name, art: wantArt(p.art, 192) })),
       charts: state.charts.map(row),
       favorites: state.favorites.map(row),
       favorites_label: state.favoritesLabel,
@@ -840,7 +914,7 @@
       shuffle,
       repeat: m?.repeatMode || 0,
       saved: saved.has(id),
-      lyrics: nearby(m?.currentPlaybackTime || 0),
+      lyrics: nearby(lyrics.lines, m?.currentPlaybackTime || 0),
       lyrics_note: id ? lyrics.note : "Play a song to see its lyrics",
       // A few at a time, to keep each reply small.
       images: art.ready.splice(0, 12),

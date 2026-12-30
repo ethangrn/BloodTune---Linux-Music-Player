@@ -10,9 +10,25 @@ fn text(mut v: ui.View<Msg>, size: f32, weight: u8, ink: ui.Color, align: ui.Tex
     v.style(ui.Style { font: ui.Font.sized(size, weight), color: .Some(ink), text_align: .Some(align) })
 }
 
+/// The look of something under the pointer: a drop of glass, lit along its rim,
+/// that swells a little. `base` is how it looks the rest of the time.
+fn lens(mut v: ui.View<Msg>, id: ui.Id, swell: f32, base: ui.Style) -> ui.StyleId {
+    if !v.is_hovered(id) { return v.style(ui.Style { animate: true, ..base }) }
+    let lit = base.bg ?? white(0.07)
+    v.style(ui.Style {
+        scale: swell
+        animate: true
+        bg: .Some(lit)
+        glass: .Surface
+        border: .Some(white(0.55))
+        glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: 9.0, glow: 0.22, prism: 0.5, sheen: 0.9, corner: 0.9, wash: 0.16 })
+        ..base
+    })
+}
+
 /// A bare icon in a hit area that sends `msg`.
 fn button(mut v: ui.View<Msg>, key: str, shape: Icon, size: f32, hit: f32, ink: ui.Color, move msg: Msg) {
-    let look = v.style(ui.Style { radius: hit / 2.0, hover_bg: .Some(white(0.06)), pressed_opacity: .Some(0.5) })
+    let look = lens(mut v, v.scope_id().child(key), 1.08, ui.Style { radius: hit / 2.0, pressed_opacity: .Some(0.5) })
     v.col(key, ui.Box { w: .Fixed(hit), h: .Fixed(hit), style: look, pad: ui.Insets.all((hit - size) / 2.0) }) { mut v =>
         icon(mut v, "mark", shape, size, ink)
     }
@@ -126,7 +142,7 @@ fn song(mut v: ui.View<Msg>, s: State, item: Song, i: u64, move msg: Msg) {
     let title = text(mut v, 14.0, ui.FACE_MEDIUM, white(0.95), .Left)
     let muted = text(mut v, 12.0, ui.FACE_REGULAR, white(0.5), .Left)
     let clipped = v.style(ui.Style { clip_children: true })
-    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(white(0.06)) })
+    let row = lens(mut v, v.scope_id().index(i), 1.0, ui.Style { radius: 6.0 })
     v.row_ix(i, ui.Box { w: .Fixed(WIDE), gap: 12.0, align: .Center, style: row }) { mut v =>
         artwork(mut v, s, item.art, 40.0)
         v.col("names", ui.Box { gap: 2.0, style: clipped }) { mut v =>
@@ -139,7 +155,7 @@ fn song(mut v: ui.View<Msg>, s: State, item: Song, i: u64, move msg: Msg) {
 
 /// One of the four wide toggles above the list; lit ones turn pale.
 fn pill(mut v: ui.View<Msg>, key: str, shape: Icon, on: bool, move msg: Msg) {
-    let look = v.style(ui.Style { radius: 16.0, bg: .Some(white(if on { 0.6 } else { 0.1 })), hover_opacity: .Some(0.8) })
+    let look = lens(mut v, v.scope_id().child(key), 1.05, ui.Style { radius: 16.0, bg: .Some(white(if on { 0.6 } else { 0.1 })) })
     let wide = (WIDE - 30.0) / 4.0
     let ink = if on { ui.Color.srgb(40, 40, 46, 1.0) } else { white(0.85) }
     v.col(key, ui.Box { w: .Fixed(wide), h: .Fixed(32.0), style: look, pad: ui.Insets.xy((wide - 18.0) / 2.0, 7.0) }) { mut v =>
@@ -343,7 +359,7 @@ fn jam(mut v: ui.View<Msg>, s: State) {
         v.button_styled("out", "Sign out of $service", quit, .SignOut)
         v.button_styled("check", "Check for updates", quit, .CheckUpdate)
         v.button_styled("health", "Health check", quit, .Show { screen: .Health })
-        v.text_box("build", if s.update_note.is_empty() { "version 16" } else { s.update_note }, .Fill, .Fixed(16.0), soft)
+        v.text_box("build", if s.update_note.is_empty() { "version 17" } else { s.update_note }, .Fill, .Fixed(16.0), soft)
     }
 }
 
@@ -381,6 +397,26 @@ fn theirs(mut v: ui.View<Msg>, s: State, field: ui.StyleId, go: ui.StyleId, soft
     }
 }
 
+/// Covers three to a row. `base` keeps its rows' identities apart from other
+/// lists in the same scroll; tapping one sends what `pick` makes of its place.
+fn grid(mut v: ui.View<Msg>, s: State, base: u64, items: Vec<Playlist>, pick: |u64| -> Msg) {
+    let small = text(mut v, 11.0, ui.FACE_MEDIUM, white(0.7), .Center)
+    for line in 0..(items.len() + 2) / 3 {
+        v.row_ix(base + line, ui.Box { w: .Fixed(WIDE), gap: 13.0 }) { mut v =>
+            for k in 0..3u64 {
+                let i = line * 3 + k
+                if i >= items.len() { break }
+                let tile = lens(mut v, v.scope_id().index(i), 1.0, ui.Style { radius: 14.0 })
+                v.col_ix(i, ui.Box { w: .Fixed(100.0), gap: 4.0, style: tile }) { mut v =>
+                    artwork(mut v, s, items[i].art, 100.0)
+                    v.text_box("title", items[i].name, .Fixed(100.0), .Fixed(17.0), small)
+                }
+                v.on_click(pick(i))
+            }
+        }
+    }
+}
+
 fn search(mut v: ui.View<Msg>, s: State) {
     let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Left)
     let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.5), .Left)
@@ -396,7 +432,7 @@ fn search(mut v: ui.View<Msg>, s: State) {
         v.scroll("found", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
             if s.page.busy { v.text_box("busy", "Loading", .Fixed(WIDE), .Fixed(20.0), soft) }
             if s.query.is_empty() {
-                discover(mut v, s)
+                top_songs(mut v, s)
                 return
             }
             for i in 0..s.page.artists.len() {
@@ -421,28 +457,42 @@ fn search(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-/// Something new to listen to: picks three to a row, then a chart.
-fn discover(mut v: ui.View<Msg>, s: State) {
+/// The user's most played songs, for when nothing is being searched.
+fn top_songs(mut v: ui.View<Msg>, s: State) {
     let head = text(mut v, 15.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
-    let small = text(mut v, 11.0, ui.FACE_MEDIUM, white(0.7), .Left)
-    let tile = v.style(ui.Style { hover_opacity: .Some(0.8) })
-    if !s.page.picks.is_empty() { v.text_box("picks", s.page.picks_label, .Fixed(WIDE), .Fixed(20.0), head) }
-    for line in 0..(s.page.picks.len() + 2) / 3 {
-        v.row_ix(20000 + line, ui.Box { w: .Fixed(WIDE), gap: 13.0 }) { mut v =>
-            for k in 0..3u64 {
-                let i = line * 3 + k
-                if i >= s.page.picks.len() { break }
-                v.col_ix(i, ui.Box { w: .Fixed(100.0), gap: 4.0, style: tile }) { mut v =>
-                    artwork(mut v, s, s.page.picks[i].art, 100.0)
-                    v.text_box("title", s.page.picks[i].name, .Fixed(100.0), .Fixed(15.0), small)
-                }
-                v.on_click(Msg.Pick { id: s.page.picks[i].id.clone() })
-            }
-        }
+    let note = text(mut v, 12.0, ui.FACE_REGULAR, white(0.5), .Left)
+    if s.page.charts.is_empty() { return }
+    v.col("top", ui.Box { w: .Fixed(WIDE), gap: 2.0 }) { mut v =>
+        v.text_box("chart", s.page.charts_label, .Fixed(WIDE), .Fixed(20.0), head)
+        v.text_box("from", s.page.charts_note, .Fixed(WIDE), .Fixed(17.0), note)
     }
-    if !s.page.charts.is_empty() { v.text_box("chart", s.page.charts_label, .Fixed(WIDE), .Fixed(20.0), head) }
     for i in 0..s.page.charts.len() {
         song(mut v, s, s.page.charts[i], i, Msg.PlayChart { index: i })
+    }
+}
+
+/// New music picked for the user: stations, artists, songs, then playlists.
+fn discover(mut v: ui.View<Msg>, s: State) {
+    let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Left)
+    let head = text(mut v, 15.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
+    let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.5), .Left)
+    v.col("discover", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 12.0 }) { mut v =>
+        v.text_box("title", "Discover", .Fill, .Fixed(28.0), big)
+        v.scroll("page", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+            let none = s.page.stations.is_empty() && s.page.like_artists.is_empty() && s.page.like_songs.is_empty() && s.page.picks.is_empty()
+            if s.page.busy { v.text_box("busy", "Finding music for you", .Fixed(WIDE), .Fixed(20.0), soft) }
+            if none && !s.page.busy { v.text_box("none", "Nothing yet. Play a few songs first.", .Fixed(WIDE), .Fixed(20.0), soft) }
+            if !s.page.stations.is_empty() { v.text_box("radio", "Your stations", .Fixed(WIDE), .Fixed(20.0), head) }
+            grid(mut v, s, 20000, s.page.stations) { i => Msg.Station { id: s.page.stations[i].id.clone() } }
+            if !s.page.like_artists.is_empty() { v.text_box("who", "Artists you might like", .Fixed(WIDE), .Fixed(20.0), head) }
+            grid(mut v, s, 21000, s.page.like_artists) { i => Msg.Artist { id: s.page.like_artists[i].id.clone() } }
+            if !s.page.like_songs.is_empty() { v.text_box("what", "Songs you might like", .Fixed(WIDE), .Fixed(20.0), head) }
+            for i in 0..s.page.like_songs.len() {
+                song(mut v, s, s.page.like_songs[i], i, Msg.PlayLike { index: i })
+            }
+            if !s.page.picks.is_empty() { v.text_box("picks", s.page.picks_label, .Fixed(WIDE), .Fixed(20.0), head) }
+            grid(mut v, s, 22000, s.page.picks) { i => Msg.Pick { id: s.page.picks[i].id.clone() } }
+        }
     }
 }
 
@@ -450,9 +500,7 @@ fn discover(mut v: ui.View<Msg>, s: State) {
 fn artist(mut v: ui.View<Msg>, s: State) {
     let big = text(mut v, 24.0, ui.FACE_BOLD, white(0.97), .Center)
     let head = text(mut v, 15.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
-    let small = text(mut v, 11.0, ui.FACE_MEDIUM, white(0.7), .Left)
     let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.5), .Center)
-    let tile = v.style(ui.Style { hover_opacity: .Some(0.8) })
     v.col("artist", ui.Box { w: .Fixed(WIDE), h: .Fill }) { mut v =>
         v.scroll("page", ui.Box { h: .Fill, gap: 10.0, align: .Center }) { mut v =>
             if s.page.artist_name.is_empty() {
@@ -461,19 +509,7 @@ fn artist(mut v: ui.View<Msg>, s: State) {
                 artwork(mut v, s, s.page.artist_art, 120.0)
                 v.text_box("name", s.page.artist_name, .Fixed(WIDE), .Fixed(30.0), big)
                 if !s.page.albums.is_empty() { v.text_box("albums", "Albums", .Fixed(WIDE), .Fixed(20.0), head) }
-                for line in 0..(s.page.albums.len() + 2) / 3 {
-                    v.row_ix(line, ui.Box { w: .Fixed(WIDE), gap: 13.0 }) { mut v =>
-                        for k in 0..3u64 {
-                            let i = line * 3 + k
-                            if i >= s.page.albums.len() { break }
-                            v.col_ix(i, ui.Box { w: .Fixed(100.0), gap: 4.0, style: tile }) { mut v =>
-                                artwork(mut v, s, s.page.albums[i].art, 100.0)
-                                v.text_box("title", s.page.albums[i].name, .Fixed(100.0), .Fixed(15.0), small)
-                            }
-                            v.on_click(Msg.Album { id: s.page.albums[i].id.clone() })
-                        }
-                    }
-                }
+                grid(mut v, s, 20000, s.page.albums) { i => Msg.Album { id: s.page.albums[i].id.clone() } }
                 v.text_box("songs", "Songs", .Fixed(WIDE), .Fixed(20.0), head)
                 for i in 0..s.page.listing.len() {
                     song(mut v, s, s.page.listing[i], i, Msg.PlayListed { index: i })
@@ -620,28 +656,14 @@ fn playlist(mut v: ui.View<Msg>, s: State) {
 fn playlists(mut v: ui.View<Msg>, s: State) {
     let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Left)
     let head = text(mut v, 15.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
-    let small = text(mut v, 11.0, ui.FACE_MEDIUM, white(0.7), .Left)
     let soft = text(mut v, 13.0, ui.FACE_REGULAR, white(0.5), .Left)
-    let tile = v.style(ui.Style { hover_opacity: .Some(0.8) })
     v.col("playlists", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 12.0 }) { mut v =>
         v.text_box("title", "Playlists", .Fill, .Fixed(28.0), big)
         v.scroll("list", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
             if s.page.playlists.is_empty() {
                 v.text_box("none", if s.page.busy { "Loading" } else { "No playlists yet" }, .Fixed(WIDE), .Fixed(20.0), soft)
             }
-            for line in 0..(s.page.playlists.len() + 2) / 3 {
-                v.row_ix(30000 + line, ui.Box { w: .Fixed(WIDE), gap: 13.0 }) { mut v =>
-                    for k in 0..3u64 {
-                        let i = line * 3 + k
-                        if i >= s.page.playlists.len() { break }
-                        v.col_ix(i, ui.Box { w: .Fixed(100.0), gap: 4.0, style: tile }) { mut v =>
-                            artwork(mut v, s, s.page.playlists[i].art, 100.0)
-                            v.text_box("title", s.page.playlists[i].name, .Fixed(100.0), .Fixed(15.0), small)
-                        }
-                        v.on_click(Msg.Open { id: s.page.playlists[i].id.clone() })
-                    }
-                }
-            }
+            grid(mut v, s, 30000, s.page.playlists) { i => Msg.Open { id: s.page.playlists[i].id.clone() } }
             if !s.page.favorites.is_empty() { v.text_box("loved", s.page.favorites_label, .Fixed(WIDE), .Fixed(20.0), head) }
             for i in 0..s.page.favorites.len() {
                 song(mut v, s, s.page.favorites[i], i, Msg.PlayFavorite { index: i })
@@ -671,7 +693,7 @@ fn sign_in(mut v: ui.View<Msg>, s: State) {
 /// or skipped without leaving them.
 fn mini(mut v: ui.View<Msg>, s: State) {
     let name = text(mut v, 13.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
-    let pane = v.style(ui.Style { radius: 14.0, bg: .Some(white(0.1)), hover_bg: .Some(white(0.14)), fade_enter: true })
+    let pane = lens(mut v, v.scope_id().child("mini"), 1.0, ui.Style { radius: 16.0, bg: .Some(white(0.1)), fade_enter: true })
     let clipped = v.style(ui.Style { clip_children: true })
     v.row("mini", ui.Box { w: .Fixed(WIDE), h: .Fixed(52.0), gap: 8.0, align: .Center, style: pane, pad: ui.Insets.xy(7.0, 6.0) }) { mut v =>
         artwork(mut v, s, s.page.cover, 40.0)
@@ -692,6 +714,7 @@ fn screen_name(screen: Screen) -> str {
         .Jam => "jam",
         .Playlists => "playlists",
         .Search => "search",
+        .Discover => "discover",
         .Equalizer => "equalizer",
         .Artist => "artist",
         .Playlist => "playlist",
@@ -703,7 +726,7 @@ fn screen_name(screen: Screen) -> str {
 /// A bottom icon. Choosing the lit one again goes back to the player.
 fn tab(mut v: ui.View<Msg>, s: State, key: str, shape: Icon, screen: Screen) {
     let on = s.screen == screen
-    let lit = v.style(ui.Style { radius: 10.0, bg: .Some(white(if on { 0.14 } else { 0.0 })) })
+    let lit = lens(mut v, v.scope_id().child(key), 1.1, ui.Style { radius: 12.0, bg: .Some(white(if on { 0.14 } else { 0.0 })) })
     v.col(key, ui.Box { w: .Fixed(40.0), h: .Fixed(32.0), pad: ui.Insets.xy(10.0, 6.0), style: lit }) { mut v =>
         icon(mut v, "mark", shape, 20.0, white(if on { 1.0 } else { 0.5 }))
     }
@@ -719,6 +742,20 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         let fresh = v.style(ui.Style { fade_enter: true, fade_exit: true })
         v.col(if s.page.backdrop.is_empty() { "none" } else { s.page.backdrop }, ui.Box { h: .Fill, style: fresh }) { mut v =>
             if s.images.lookup(s.page.backdrop) is .Some(id) { v.image("sky", ui.Size { w: 390.0, h: 670.0 }, id) }
+        }
+        // With the pointer over it the whole window turns to glass.
+        let glow = v.spring("glass", if v.hovered().is_none() { 0.0 } else { 1.0 }, motion.SETTLE)
+        if glow > 0.01 {
+            let sheet = v.style(ui.Style {
+                radius: 24.0
+                bg: .Some(white(0.07 * glow))
+                glass: .Surface
+                border: .Some(white(0.6 * glow))
+                glass_rim: .Some(ui.GlassRim { width: 1.2, glow_spread: 26.0, glow: 0.2 * glow, prism: 0.6 * glow, sheen: glow, corner: glow, wash: 0.1 * glow })
+            })
+            v.col("pane", ui.Box { h: .Fill, pad: ui.Insets.all(6.0) }) { mut v =>
+                v.col("sheet", ui.Box { h: .Fill, style: sheet }) { mut _v => }
+            }
         }
         v.col("root", ui.Box { h: .Fill, gap: 8.0, align: .Center, style: clear }) { mut v =>
             let out = s.provider == .Nobody
@@ -742,6 +779,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     .Jam => jam(mut v, s),
                     .Playlists => playlists(mut v, s),
                     .Search => search(mut v, s),
+                    .Discover => discover(mut v, s),
                     .Equalizer => equalizer(mut v, s),
                     .Artist => artist(mut v, s),
                     .Playlist => playlist(mut v, s),
@@ -751,9 +789,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
             let elsewhere = s.screen != .NowPlaying && s.screen != .Queue && s.screen != .Equalizer
             if elsewhere && !s.page.title.is_empty() { mini(mut v, s) }
-            v.row("tabs", ui.Box { w: .Fixed(WIDE), h: .Fixed(32.0), justify: .Center, gap: 17.0 }) { mut v =>
+            v.row("tabs", ui.Box { w: .Fixed(WIDE), h: .Fixed(32.0), justify: .Center, gap: 7.0 }) { mut v =>
                 tab(mut v, s, "words", .Lyrics, .Lyrics)
                 tab(mut v, s, "search", .Search, .Search)
+                tab(mut v, s, "discover", .Compass, .Discover)
                 tab(mut v, s, "eq", .Sliders, .Equalizer)
                 tab(mut v, s, "jam", .Friends, .Jam)
                 tab(mut v, s, "lists", .Playlists, .Playlists)
@@ -761,6 +800,14 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
             }
         }
+    }
+    // Anywhere without a control of its own moves the window. A few points of
+    // travel first, so a click is not taken for a drag.
+    v.on_drag { ev =>
+        let across = ev.x - ev.start_x
+        let down = ev.y - ev.start_y
+        let far = across * across + down * down > 9.0
+        if ev.kind is .Move && far { .Some(Msg.Drag) } else { .None }
     }
 }
 

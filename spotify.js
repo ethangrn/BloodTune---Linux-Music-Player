@@ -11,7 +11,7 @@
   const REDIRECT = "http://127.0.0.1:8788/callback"
   const SCOPES = "user-read-playback-state user-modify-playback-state user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-top-read"
 
-  const state = { results: [], playlists: [], favorites: [], favoritesLabel: "", picks: [], charts: [], discovered: false, found: [], listing: [], shown: null, artists: [], albums: [], artist: null, copy: "", error: "", busy: false, loaded: false, player: null, seen: 0, connecting: false }
+  const state = { results: [], playlists: [], favorites: [], favoritesLabel: "", picks: [], charts: [], likeArtists: [], likeSongs: [], discovered: 0, found: [], listing: [], shown: null, artists: [], albums: [], artist: null, copy: "", error: "", busy: false, loaded: false, player: null, seen: 0, connecting: false }
   const saved = new Set()
   const stored = () => JSON.parse(localStorage.getItem("bloodtune") || "{}")
   const store = (more) => localStorage.setItem("bloodtune", JSON.stringify({ ...stored(), ...more }))
@@ -138,6 +138,26 @@
     }
   }
 
+  // The Discover page. Spotify keeps its stations and recommendations from new
+  // apps, so this looks for others in the genres of the artists you play most.
+  const findNew = async () => {
+    const fresh = await api("GET", "/search", { q: "tag:new", type: "album", limit: 9 })
+    state.picks = named(fresh.albums.items)
+    const mine = (await api("GET", "/me/top/artists", { limit: 50 })).items
+    const known = new Set(mine.map((a) => a.id))
+    const genres = [...new Set(mine.flatMap((a) => a.genres || []))].slice(0, 4)
+    const artists = []
+    const tracks = []
+    for (const genre of genres) {
+      const got = await api("GET", "/search", { q: 'genre:"' + genre + '"', type: "track,artist", limit: 10 })
+      artists.push(...(got.artists?.items || []).filter((a) => a && !known.has(a.id) && known.add(a.id)).slice(0, 3))
+      tracks.push(...(got.tracks?.items || []).filter((t) => t && !tracks.some((o) => o.id === t.id) &&
+        !t.artists.some((a) => mine.some((o) => o.id === a.id))).slice(0, 4))
+    }
+    state.likeArtists = named(artists).slice(0, 9)
+    state.likeSongs = songs(tracks)
+  }
+
   // The playlist or album whose page is being filled.
   const show = (id, among) => {
     const it = among.find((p) => String(p.id) === String(id))
@@ -188,14 +208,18 @@
       if (!found) throw new Error("No artist page for " + name)
       await showArtist(found)
     }),
+    top: () => run(async () => {
+      const top = await api("GET", "/me/top/tracks", { time_range: "long_term", limit: 25 })
+      state.charts = songs(top.items)
+    }),
     discover: () => {
-      if (state.discovered) return
-      state.discovered = true
+      if (Date.now() - state.discovered < 3600000) return
+      state.discovered = Date.now()
       run(async () => {
-        const fresh = await api("GET", "/search", { q: "tag:new", type: "album", limit: 9 })
-        state.picks = named(fresh.albums.items)
-        const top = await api("GET", "/me/top/tracks", { limit: 20 })
-        state.charts = songs(top.items)
+        try { await findNew() } catch (e) {
+          state.discovered = 0
+          throw e
+        }
       })
     },
     pick: (id) => run(async () => {
@@ -287,6 +311,10 @@
     state.results = [...state.charts]
     commands.play(index)
   }
+  commands.playLike = (index) => {
+    state.results = [...state.likeSongs]
+    commands.play(index)
+  }
   commands.playListed = (index) => {
     state.results = [...state.listing]
     commands.play(index)
@@ -332,6 +360,9 @@
       listing: state.listing.map(row),
       picks_label: "New releases",
       charts_label: "Your top songs",
+      charts_note: "From Spotify, over about a year",
+      like_artists: state.likeArtists.map((a) => ({ id: a.id, name: a.name, art: wantArt(a.art, 192) })),
+      like_songs: state.likeSongs.map(row),
       listing_name: state.shown?.name || "",
       picks: state.picks.map((p) => ({ id: p.id, name: p.name, art: wantArt(p.art, 192) })),
       charts: state.charts.map(row),

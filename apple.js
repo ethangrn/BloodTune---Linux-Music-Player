@@ -2,7 +2,7 @@
 // on a timer; it must return at once, so slow work is started and left running.
 (() => {
   if (window.__bloodtune) return
-  const state = { results: [], playlists: [], favorites: [], favoritesLabel: "", picks: [], charts: [], discovered: false, found: [], listing: [], shown: null, artists: [], albums: [], artist: null, copy: "", error: "", busy: false, loaded: false }
+  const state = { results: [], playlists: [], favorites: [], favoritesLabel: "", picks: [], charts: [], chartsLabel: "", chartsNote: "", stations: [], likeArtists: [], likeSongs: [], discovered: 0, found: [], listing: [], shown: null, artists: [], albums: [], artist: null, copy: "", error: "", busy: false, loaded: false }
   const saved = new Set()
 
   // Time-synced lyrics for the current song, fetched once per song.
@@ -134,6 +134,105 @@
     }
   }
 
+  const { hear, played } = window.__btPlays
+
+  // Apple Music Replay: this year's most played songs and artists. Each entry only
+  // points at its song or artist, so those are fetched by id. Asked for once.
+  let replay = null
+  const loadReplay = async (m) => {
+    if (replay) return replay
+    const got = { songs: [], artists: [], year: "" }
+    let summary
+    try {
+      const res = await m.api.music("/v1/me/music-summaries", { "filter[year]": "latest", views: "top-artists,top-songs" })
+      summary = res.data.data?.[0]
+    } catch (e) {
+      // Too little listening this year, or no Replay here. Tried again next time.
+      return got
+    }
+    const ids = (view, kind) => (summary?.views?.[view]?.data || [])
+      .map((entry) => String(entry.relationships?.[kind]?.data?.[0]?.id || "")).filter(Boolean).slice(0, 25)
+    const fetchAll = async (kind, wanted) => {
+      if (!wanted.length) return []
+      const res = await m.api.music("/v1/catalog/" + m.storefrontId + "/" + kind, { ids: wanted.join(",") })
+      return wanted.map((id) => res.data.data.find((x) => String(x.id) === id)).filter(Boolean)
+    }
+    got.year = String(summary?.attributes?.year || "")
+    try {
+      got.songs = songs(await fetchAll("songs", ids("top-songs", "song")))
+      got.artists = named(await fetchAll("artists", ids("top-artists", "artist")))
+    } catch (e) {
+      return got
+    }
+    replay = got
+    return got
+  }
+
+  // The Discover page. Its parts are found separately, so one that Apple won't
+  // give leaves the rest.
+  const findNew = async (m) => {
+    const catalog = "/v1/catalog/" + m.storefrontId
+    const get = async (path, params) => (await m.api.music(path, params)).data.data || []
+    let failed = null
+    const part = async (work) => { try { return await work() } catch (e) { failed = e } }
+    const tile = (i) => ({ id: i.type + ":" + i.id, name: i.attributes?.name || "", art: artUrl(i.attributes?.artwork?.url, 192) })
+    const once = (list) => {
+      const seen = new Set()
+      return list.filter((i) => i?.id && !seen.has(i.id) && seen.add(i.id))
+    }
+
+    await Promise.all([
+      part(async () => {
+        const mine = await get(catalog + "/stations", { "filter[identity]": "personal" })
+        state.stations = once([...named(mine), ...state.stations]).slice(0, 6)
+      }),
+      part(async () => {
+        const items = once((await get("/v1/me/recommendations")).flatMap((group) => group.relationships?.contents?.data || []))
+        state.picks = items.filter((i) => /^(albums|playlists)$/.test(i.type)).slice(0, 9).map(tile)
+        state.stations = once([...state.stations, ...named(items.filter((i) => i.type === "stations"))]).slice(0, 6)
+      }),
+    ])
+
+    // Who you listen to: Replay's artists, or those of the songs played lately.
+    const { songs: topSongs, artists: topArtists } = await loadReplay(m)
+    const recent = await part(async () => songs(await get("/v1/me/recent/played/tracks", { limit: 30 }))) || []
+    const heard = [...topSongs, ...played(), ...recent]
+    let seeds = topArtists.slice(0, 6)
+    if (!seeds.length) {
+      const by = [...new Map(heard.map((s) => [s.artist, s.catalog || s.id])).values()].filter((id) => /^\d+$/.test(id)).slice(0, 6)
+      if (by.length) await part(async () => {
+        const found = await get(catalog + "/songs", { ids: by.join(","), include: "artists" })
+        seeds = once(found.map((s) => s.relationships?.artists?.data?.[0]).filter(Boolean).map((a) => ({ id: String(a.id), name: a.attributes?.name || "" })))
+      })
+    }
+
+    // Artists like them that you don't already play; the more of yours one is
+    // like, the higher it goes.
+    const known = new Set([...topArtists, ...seeds].map((a) => a.name.toLowerCase()).concat(heard.map((s) => s.artist.toLowerCase())))
+    const votes = new Map()
+    await Promise.all(seeds.map((seed) => part(async () => {
+      const like = named(await get(catalog + "/artists/" + seed.id + "/view/similar-artists", { limit: 10 }))
+      like.forEach((a, i) => {
+        if (known.has(a.name.toLowerCase())) return
+        const vote = votes.get(a.id) || { ...a, score: 0 }
+        vote.score += 1 + (10 - i) / 20
+        votes.set(a.id, vote)
+      })
+    })))
+    const suggested = [...votes.values()].sort((a, b) => b.score - a.score).slice(0, 12)
+    state.likeArtists = suggested.slice(0, 9)
+
+    // Two of each one's best, first picks first.
+    const mine = new Set(heard.map((s) => (s.title + "|" + s.artist).toLowerCase()))
+    const best = await Promise.all(suggested.map((a) => part(async () =>
+      songs(await get(catalog + "/artists/" + a.id + "/view/top-songs", { limit: 5 }))
+        .filter((s) => !mine.has((s.title + "|" + s.artist).toLowerCase())))))
+    state.likeSongs = once([0, 1].flatMap((n) => best.map((list) => list?.[n]))).slice(0, 20)
+
+    const nothing = !state.stations.length && !state.picks.length && !state.likeArtists.length
+    if (failed && nothing) throw failed
+  }
+
   // The playlist or album whose page is being filled.
   const show = (id, among) => {
     const it = among.find((p) => String(p.id) === String(id))
@@ -164,8 +263,11 @@
       }],
       ["Albums", async () => need((await get(catalog + "/albums/" + album + "/tracks", { limit: 5 })).data, "tracks") && ""],
       ["Discover", async () => {
-        need((await get(catalog + "/charts", { types: "songs", limit: 5 })).results.songs?.[0]?.data, "chart")
         need((await get("/v1/me/recommendations")).data, "picks")
+        need((await get(catalog + "/artists/" + artist + "/view/similar-artists", { limit: 5 })).data, "similar artists")
+      }],
+      ["Your station", async () => {
+        need((await get(catalog + "/stations", { "filter[identity]": "personal" })).data, "station")
       }],
       ["Lyrics", async () => {
         const got = await get(catalog + "/songs/" + song + "/lyrics")
@@ -193,27 +295,44 @@
       if (!found) throw new Error("No artist page for " + name)
       await showArtist(m, found.id)
     }),
+    // Your most played songs. Shown as they are found, and looked up again each
+    // time, because BloodTune's own count moves on.
+    top: () => run(async (m) => {
+      const replay = await loadReplay(m)
+      if (replay.songs.length) {
+        state.charts = replay.songs
+        state.chartsLabel = "Your top songs"
+        state.chartsNote = ("From Apple Music Replay " + replay.year).trim()
+        return
+      }
+      const mine = played()
+      if (mine.length >= 3) {
+        state.charts = mine.slice(0, 25)
+        state.chartsLabel = "Your top songs"
+        state.chartsNote = "Counted by BloodTune as you listen"
+        return
+      }
+      const recent = await m.api.music("/v1/me/recent/played/tracks", { limit: 20 })
+      state.charts = songs(recent.data.data)
+      state.chartsLabel = "Recently played"
+      state.chartsNote = "Your top songs show up as you listen"
+    }),
     discover: () => {
-      if (state.discovered) return
-      state.discovered = true
+      if (Date.now() - state.discovered < 3600000) return
+      state.discovered = Date.now()
       run(async (m) => {
-        const catalog = "/v1/catalog/" + m.storefrontId
-        try {
-          const top = await m.api.music(catalog + "/charts", { types: "songs", limit: 20 })
-          state.charts = songs(top.data.results.songs?.[0]?.data)
-          const mine = await m.api.music("/v1/me/recommendations")
-          const items = (mine.data.data || []).flatMap((group) => group.relationships?.contents?.data || [])
-          const seen = new Set()
-          state.picks = items
-            .filter((i) => /^(albums|playlists)$/.test(i.type) && !seen.has(i.id) && seen.add(i.id))
-            .slice(0, 9)
-            .map((i) => ({ id: i.type + ":" + i.id, name: i.attributes?.name || "", art: artUrl(i.attributes?.artwork?.url, 192) }))
-        } catch (e) {
-          state.discovered = false
+        try { await findNew(m) } catch (e) {
+          state.discovered = 0
           throw e
         }
       })
     },
+    station: (id) => run(async (m) => {
+      // The station picks its own songs, so the list is not in charge any more.
+      state.results = []
+      await m.setQueue({ station: id })
+      await m.play()
+    }),
     pick: (key) => run(async (m) => {
       const [type, id] = key.split(":")
       show(key, state.picks)
@@ -496,6 +615,10 @@
     state.results = [...state.charts]
     commands.play(index)
   }
+  commands.playLike = (index) => {
+    state.results = [...state.likeSongs]
+    commands.play(index)
+  }
   commands.playListed = (index) => {
     state.results = [...state.listing]
     commands.play(index)
@@ -504,6 +627,8 @@
   const row = (s, i) => ({
     id: s.id, title: s.title, artist: s.artist, art: i < 150 ? wantArt(s.art, 96) : "", seconds: s.seconds,
   })
+
+  const card = (a) => ({ id: a.id, name: a.name, art: wantArt(a.art, 192) })
 
   window.__bloodtune = (command, argument) => {
     const m = mk()
@@ -514,6 +639,10 @@
     const item = m?.nowPlayingItem
     if (item && catalogId(item) !== info.id) lookUp(m, catalogId(item))
     const cover = coverFor(item)
+    if (item) hear({
+      id: catalogId(item), title: item.title || "", artist: item.artistName || "",
+      art: artUrl(info.art || item.attributes?.artwork?.url, 144), seconds: Math.round(m.currentPlaybackDuration || 0),
+    }, !!m.isPlaying, m.currentPlaybackTime || 0)
     const results = state.results.map((s, i) => ({
       id: s.id, title: s.title, artist: s.artist, art: i < 150 ? wantArt(s.art, 96) : "", seconds: s.seconds,
     }))
@@ -544,7 +673,11 @@
       found: state.found.map(row),
       listing: state.listing.map(row),
       picks_label: "Made for you",
-      charts_label: "Top songs",
+      charts_label: state.chartsLabel,
+      charts_note: state.chartsNote,
+      stations: state.stations.map(card),
+      like_artists: state.likeArtists.map(card),
+      like_songs: state.likeSongs.map(row),
       listing_name: state.shown?.name || "",
       picks: state.picks.map((p) => ({ id: p.id, name: p.name, art: wantArt(p.art, 192) })),
       charts: state.charts.map(row),

@@ -140,6 +140,40 @@
   }
   window.__btHealth = { health, runChecks, need, fingerprint }
 
+  // Plays counted by BloodTune itself, for when the service can't say what was
+  // played most. A play is 30 seconds of a song, or half of a shorter one. Kept
+  // in the page's own storage, so signing out clears them.
+  const plays = { list: null, id: "", heard: 0, counted: false, at: 0, position: 0 }
+  const played = () => {
+    if (!plays.list) {
+      try { plays.list = JSON.parse(localStorage.getItem("bloodtune-plays")) } catch { /* starts afresh */ }
+      if (!Array.isArray(plays.list)) plays.list = []
+    }
+    return plays.list
+  }
+  const hear = (song, playing, position) => {
+    const now = Date.now()
+    // Steps are half a second apart; a long gap was not listening.
+    const step = playing && now - plays.at < 5000 ? (now - plays.at) / 1000 : 0
+    plays.at = now
+    // The same song again from the top is another play.
+    if (song.id !== plays.id || (plays.counted && position < 3 && plays.position > 10))
+      Object.assign(plays, { id: song.id, heard: 0, counted: false })
+    else plays.heard += step
+    plays.position = position
+    if (plays.counted || !song.id || plays.heard < Math.min(30, (song.seconds || 60) / 2)) return
+    plays.counted = true
+    const list = played()
+    const known = list.find((s) => s.id === song.id)
+    if (known) Object.assign(known, song, { art: song.art || known.art, plays: known.plays + 1, last: now })
+    else list.push({ ...song, plays: 1, last: now })
+    list.sort((a, b) => b.plays - a.plays || b.last - a.last)
+    // Room for new songs: the one unheard the longest among the least played goes.
+    if (list.length > 500) list.pop()
+    try { localStorage.setItem("bloodtune-plays", JSON.stringify(list)) } catch { /* only this session, then */ }
+  }
+  window.__btPlays = { hear, played }
+
   // The app dropped its textures, so everything is due again.
   const forgetArt = () => {
     art.seen.clear()

@@ -19,6 +19,7 @@ const anything = () => new Proxy(function () {}, {
 async function run(service) {
   console.log(service)
   const ids = ["1", "2", "3"]
+  let station = "", replay = true
   let queue = [], at = 0, playing = false, pos = 30, volume = 1
   const calls = []
   global.document = { createElement: () => anything(), scripts: [], body: anything() }
@@ -32,7 +33,15 @@ async function run(service) {
     const api = async (p) => {
       calls.push(p)
       if (p.endsWith("/search")) return { data: { results: { songs: { data: ids.map(song) }, artists: { data: [{ id: "9", attributes: { name: "Artist" } }] } } } }
-      if (p.endsWith("/charts")) return { data: { results: { songs: [{ data: ids.map(song) }] } } }
+      if (p.endsWith("/music-summaries")) {
+        if (!replay) throw new Error("not eligible")
+        const entries = (kind, list) => ({ data: list.map((id) => ({ relationships: { [kind]: { data: [{ id }] } } })) })
+        return { data: { data: [{ attributes: { year: 2026 }, views: { "top-songs": entries("song", ["3", "1"]), "top-artists": entries("artist", ["9"]) } }] } }
+      }
+      if (p.endsWith("/stations")) return { data: { data: [{ id: "ra.me", type: "stations", attributes: { name: "My Station" } }] } }
+      if (p.endsWith("/similar-artists")) return { data: { data: [{ id: "9", attributes: { name: "Artist" } }, { id: "8", attributes: { name: "New One" } }] } }
+      if (p.endsWith("/artists/8/view/top-songs")) return { data: { data: ["7", "6", "5"].map((id) => ({ ...song(id), attributes: { ...song(id).attributes, artistName: "New One" } })) } }
+      if (p.endsWith("/us/artists")) return { data: { data: [{ id: "9", attributes: { name: "Artist" } }] } }
       if (p.endsWith("/recommendations")) return { data: { data: [{ relationships: { contents: { data: [item] } } }] } }
       if (p.endsWith("/lyrics")) return { data: { data: [{ attributes: { ttml: "<tt/>" } }] } }
       if (p.endsWith("/artists/9")) return { data: { data: [{ id: "9", attributes: { name: "Artist" } }] } }
@@ -44,7 +53,7 @@ async function run(service) {
       get isPlaying() { return playing }, get volume() { return volume }, set volume(v) { volume = v },
       get nowPlayingItem() { return queue[at] && { id: queue[at], title: "Song " + queue[at], artistName: "Artist", attributes: {} } },
       get currentPlaybackTime() { return pos }, currentPlaybackDuration: 100,
-      api: { music: api }, setQueue: async (q) => { queue = q.songs; at = q.startWith || 0 },
+      api: { music: api }, setQueue: async (q) => { station = q.station || ""; queue = q.songs || ["1"]; at = q.startWith || 0 },
       play: async () => { playing = true }, pause: async () => { playing = false },
       skipToNextItem: async () => { at = (at + 1) % queue.length }, skipToPreviousItem: async () => { at = (at + queue.length - 1) % queue.length },
       seekToTime: async (s) => { pos = s }, playLater: async ({ song: id }) => { queue.push(id) },
@@ -62,6 +71,7 @@ async function run(service) {
       else if (p === "/search") body = { tracks: { items: ids.map(track) }, artists: { items: [{ id: "9", name: "Artist" }] }, albums: { items: [{ id: "al", name: "Album" }] } }
       else if (p === "/me/tracks") body = { items: ids.map((i) => ({ track: track(i) })) }
       else if (p === "/me/top/tracks") body = { items: ids.map(track) }
+      else if (p === "/me/top/artists") body = { items: [{ id: "1", name: "Mine", genres: ["pop"] }] }
       else if (p === "/me/playlists") body = { items: [{ id: "pl", name: "Mine" }] }
       else if (p.endsWith("/items")) body = { items: ids.map((i) => ({ item: track(i) })) }
       else if (p === "/artists/9") body = { id: "9", name: "Artist" }
@@ -100,7 +110,16 @@ async function run(service) {
   s = await send("artist", "9"); expect(s.artist_name === "Artist" && s.listing.length === 3, "artist page")
   await send("artistNamed", "Artist")
   s = await send("album", s.albums[0].id); expect(s.listing.length === 3, "album opens")
-  s = await send("discover"); expect(s.picks.length === 1 && s.charts.length === 3, "discover")
+  s = await send("top")
+  if (service === "apple") expect(s.charts.map((c) => c.id).join() === "3,1" && /Replay 2026/.test(s.charts_note), "top songs come from Replay, in its order")
+  else expect(s.charts.length === 3, "top songs")
+  s = await send("discover"); expect(s.picks.length === 1 && s.like_artists.length === 1 && s.like_songs.length >= 2, "discover")
+  await send("playLike", 0)
+  if (service === "apple") {
+    expect(s.like_artists[0].name === "New One" && s.like_songs.map((c) => c.id).join() === "7,6", "only artists not already played are suggested")
+    expect(s.stations.length === 1, "personal station")
+    await send("station", s.stations[0].id); expect(station === "ra.me", "a station plays")
+  }
   await send("pick", s.picks[0].id); await send("playChart", 0)
   await send("save"); await send("share")
   if (service === "apple") { await send("blend"); await send("autoplay"); await send("blend") }
@@ -117,8 +136,32 @@ async function run(service) {
   expect(snap().jam_added === 1, "jam add")
 }
 
+// Without Replay, the list is BloodTune's own count of what was really heard.
+async function counting() {
+  console.log("counting plays")
+  let stored = null, now = 1e12
+  const real = Date.now
+  Date.now = () => now
+  global.localStorage = { getItem: () => stored, setItem: (_, v) => { stored = v } }
+  const window = (global.window = {})
+  global.document = { createElement: () => anything(), scripts: [], body: anything() }
+  eval(read("art.js"))
+  const { hear, played } = window.__btPlays
+  const listen = (id, seconds, playing = true, from = 0) => {
+    for (let t = 0; t <= seconds; t += 0.5, now += 500) hear({ id, title: id, artist: "A", art: "", seconds: 200 }, playing, from + t)
+  }
+  listen("a", 10); expect(played().length === 0, "ten seconds is not a play")
+  listen("b", 60, false); expect(played().length === 0, "a paused song is not a play")
+  listen("a", 100); expect(played()[0].plays === 1, "a play counts once")
+  listen("a", 100); expect(played()[0].plays === 2, "a repeat counts again")
+  listen("b", 40); expect(played().map((s) => s.id).join() === "a,b", "the most played comes first")
+  expect(JSON.parse(stored)[0].plays === 2, "counts are kept")
+  Date.now = real
+}
+
 ;(async () => {
   await run("apple")
+  await counting()
   await run("spotify")
   console.log(failures ? failures + " failed" : "all passed")
   process.exit(failures ? 1 : 0)

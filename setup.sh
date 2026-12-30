@@ -83,6 +83,26 @@ mkdir -p "$HOME/.local/bin"
 } > "$HOME/.local/bin/bloodtune"
 chmod +x "$HOME/.local/bin/bloodtune"
 
+# The app menu entry and, where there is a desktop folder, a desktop icon.
+icons="$HOME/.local/share/icons"
+apps="$HOME/.local/share/applications"
+mkdir -p "$icons" "$apps"
+cp "$here/assets/bloodtune.png" "$icons/bloodtune.png"
+cat > "$apps/bloodtune.desktop" <<ENTRY
+[Desktop Entry]
+Type=Application
+Name=BloodTune
+Comment=Apple Music and Spotify player
+Exec="$HOME/.local/bin/bloodtune"
+Icon=$icons/bloodtune.png
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+ENTRY
+if [ -d "$HOME/Desktop" ]; then
+  cp "$apps/bloodtune.desktop" "$HOME/Desktop/"
+  chmod +x "$HOME/Desktop/bloodtune.desktop"
+fi
+
 say "Done"
 if [ -z "$chrome" ]; then
   echo "Google Chrome is missing. Install it from https://www.google.com/chrome and run this script again."

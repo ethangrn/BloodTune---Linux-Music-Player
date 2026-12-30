@@ -1,5 +1,7 @@
 # BloodTune: Linux music player
 
+<img src="assets/bloodtune.png" alt="BloodTune icon" width="160">
+
 A small native Linux window for Apple Music or Spotify, written mostly in
 [Blood](https://github.com/anomalyco/blood). It drives the service's own web
 player in a Chrome that stays out of sight.

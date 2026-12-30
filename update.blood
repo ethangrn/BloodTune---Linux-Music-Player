@@ -31,7 +31,16 @@ pub fn update_shut(move u: Updater) needs { std.sys.Process } {
     job.drain_with { move child => child.abort() }
 }
 
-/// Opens the new version once this one has gone.
+/// When the update in use came out, in words, or "" if that can't be told.
+pub fn update_date() -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("bash")
+    std.sys.arg(mut cmd, "update.sh")
+    std.sys.arg(mut cmd, "date")
+    let out = std.sys.Process.run(cmd) catch { _ => return "" }
+    out.stdout.trim().clone()
+}
+
+/// Opens the updated app once this one has gone.
 pub fn reopen() needs { std.sys.Process } {
     let cmd = std.sys.command("sh")
     std.sys.arg(mut cmd, "-c")

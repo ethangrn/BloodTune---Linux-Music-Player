@@ -4,7 +4,7 @@
 (() => {
   if (window.__btJam) return
 
-  // `on` is what a service's script lends: its `state`, `queue` and `commands`,
+  // `on` is what a service's script lends: its `state`, `queue`, `pages` and `commands`,
   // its name as `service`, `now()` for what is playing, `find(song)` for that
   // song in this service, and `follow(now, position)` and `unfollow()`.
   const makeJam = (on) => {
@@ -71,7 +71,7 @@
     }
     const from = (list) => (index) => add(on.state[list][index] && mine(on.state[list][index]), "now")
     const queued = (id, how) => {
-      const own = [on.state.found, on.state.listing, on.state.favorites, on.state.charts, on.state.likeSongs].flat().find((s) => s.id === id)
+      const own = [on.state.found, on.state.listing, on.state.favorites, on.state.charts].flat().find((s) => s.id === id)
       add(own ? mine(own) : host.queue.find((s) => s.id === id), how)
     }
     const which = (index) => ({ index: host.base + Number(index), id: host.queue[index]?.id || "" })
@@ -108,7 +108,11 @@
       },
       queueNext: (id) => queued(id, "next"),
       queueLast: (id) => queued(id, "last"),
-      playFound: from("found"), playListed: from("listing"), playFavorite: from("favorites"), playChart: from("charts"), playLike: from("likeSongs"),
+      playFound: from("found"), playListed: from("listing"), playFavorite: from("favorites"), playChart: from("charts"),
+      playCard: (key) => {
+        const { list, at } = on.pages.songs(key)
+        add(list[at] && mine(list[at]), "now")
+      },
       station: hostOnly("Stations can't play in someone else's jam"),
       blend: hostOnly("Only the host can change that"),
       autoplay: hostOnly("Only the host can change that"),

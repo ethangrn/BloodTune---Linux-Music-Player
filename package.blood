@@ -8,7 +8,7 @@ Package {
         Dep { name: "motion", source: .Blood },
     ]
     ffi: .Some { value: Ffi {
-        symbols: ["bloodtune_move"]
+        symbols: ["bloodtune_move", "bloodtune_sideways"]
         linux: Link { c_sources: ["window.c"], c_flags: ["-std=c23"], libs: ["wayland-client"] }
     } }
 }

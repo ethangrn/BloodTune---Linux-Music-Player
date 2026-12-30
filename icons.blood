@@ -29,6 +29,12 @@ pub enum Icon {
     ToEnd
     Close
     Grip
+    Home
+    Radio
+    Library
+    ChevronLeft
+    ChevronRight
+    ChevronDown
 }
 
 struct Pen { u: f32, ink: ui.Color }
@@ -198,6 +204,42 @@ fn paint(mut c: ui.canvas.Ctx, p: Pen, icon: Icon) {
             stroke(mut c, p, 4.0, 7.0, 20.0, 7.0)
             stroke(mut c, p, 4.0, 12.0, 20.0, 12.0)
             stroke(mut c, p, 4.0, 17.0, 20.0, 17.0)
+        }
+        .Home => {
+            wedge(mut c, p, 12.0, 2.5, 22.0, 11.5, 2.0, 11.5)
+            block(mut c, p, 4.5, 11.0, 5.0, 10.0)
+            block(mut c, p, 14.5, 11.0, 5.0, 10.0)
+            block(mut c, p, 9.0, 11.0, 6.0, 3.5)
+        }
+        .Radio => {
+            circle(mut c, p, 12.0, 12.0, 1.4)
+            curve(mut c, p, 8.6, 8.2, 5.6, 12.0, 8.6, 15.8)
+            curve(mut c, p, 15.4, 8.2, 18.4, 12.0, 15.4, 15.8)
+            curve(mut c, p, 5.4, 5.4, 0.2, 12.0, 5.4, 18.6)
+            curve(mut c, p, 18.6, 5.4, 23.8, 12.0, 18.6, 18.6)
+        }
+        .Library => {
+            stroke(mut c, p, 7.0, 3.0, 17.0, 3.0)
+            stroke(mut c, p, 5.5, 6.0, 18.5, 6.0)
+            stroke(mut c, p, 4.0, 9.5, 20.0, 9.5)
+            stroke(mut c, p, 4.0, 9.5, 4.0, 21.0)
+            stroke(mut c, p, 20.0, 9.5, 20.0, 21.0)
+            stroke(mut c, p, 4.0, 21.0, 20.0, 21.0)
+            circle(mut c, p, 10.6, 17.0, 1.2)
+            stroke(mut c, p, 12.4, 17.0, 12.4, 12.4)
+            stroke(mut c, p, 12.4, 12.8, 15.2, 12.2)
+        }
+        .ChevronLeft => {
+            stroke(mut c, p, 15.0, 4.0, 8.0, 12.0)
+            stroke(mut c, p, 8.0, 12.0, 15.0, 20.0)
+        }
+        .ChevronRight => {
+            stroke(mut c, p, 9.0, 4.0, 16.0, 12.0)
+            stroke(mut c, p, 16.0, 12.0, 9.0, 20.0)
+        }
+        .ChevronDown => {
+            stroke(mut c, p, 3.0, 8.5, 12.0, 15.5)
+            stroke(mut c, p, 12.0, 15.5, 21.0, 8.5)
         }
         .Compass => {
             circle(mut c, p, 12.0, 12.0, 9.0)

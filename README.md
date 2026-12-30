@@ -11,19 +11,22 @@ update on their side can break it.
 
 ## Features
 
+- Home, New and Radio: rows of big and small cards to swipe through, filled with your own picks, mixes, stations, recently played, new releases, and artists and songs you might like
+- Hand-drawn style monster covers for mood stations and stations with no artist
+- A see-through glass bar with the player and the tabs, which folds into one line as you scroll down
 - Player, queue, search with suggestions, playlists, artist pages
 - Your top songs on the Search tab: from Apple Music Replay or Spotify, or else counted by BloodTune as you listen
 - Queue editing: drag songs up and down, take them out, and add any song to the top or the end
-- Discover: your stations, plus artists and songs you might like
 - Drag the window by any empty part of it; it turns to glass under the pointer
-- Time-synced lyrics and moving covers (Apple Music)
-- Auto blend: the next song's preview fades in over the end of this one (Apple Music)
+- Time-synced lyrics, and moving covers with Apple Music
+- Auto blend: the next song's preview fades in over the end of this one. With Spotify, one song fades out and the next fades in
+- Autoplay: similar songs carry on when the queue ends
 - Five-band equalizer with 16 profiles, through PipeWire
 - Jams between BloodTune apps, from anywhere: switch it on, share the 6-character code, and everyone controls one queue while the music plays in step on each computer, from each person's own subscription
 - Friends without the app can add songs from a phone's browser on the same Wi-Fi
 - Sound output picker: speakers, headphones, Bluetooth, HDMI
 - Health check: when Apple or Spotify ship a new web player, the app tries its features and says if one broke
-- Updates from this repository: the app says when there is one and installs it when you ask
+- Updates from this repository: the app says when a new one came out and installs it when you ask
 
 ## Install
 
@@ -50,8 +53,14 @@ again after moving it.
 
 Create an app at <https://developer.spotify.com/dashboard>, add the redirect
 address `http://127.0.0.1:8788/callback`, and paste its client ID into
-BloodTune's sign-in screen. Lyrics, moving covers, stations, autoplay and Auto
-blend are not available with Spotify.
+BloodTune's sign-in screen.
+
+Spotify keeps its own Home, stations and lyrics from other apps. BloodTune builds
+Home from what you play and your playlists, makes its own stations from your
+favorite artists, genres and moods, and gets lyrics from [LRCLIB](https://lrclib.net), a
+free public library, which is sent the name, artist, album and length of the song.
+Moving covers are not available with Spotify. If Recently Played is missing,
+sign out and in again.
 
 ## Status
 

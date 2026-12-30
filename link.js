@@ -237,3 +237,25 @@
     return JSON.stringify({ turn: ask.turn, status, why, fresh, now, people, got: got.splice(0) })
   }
 })()
+
+// Time-synced lyrics for services that keep theirs from apps, from LRCLIB, a free
+// and open collection. It is told the song's name and nothing else. Asked again
+// until the answer is in: "" means not yet.
+;(() => {
+  const found = new Map()
+  window.__btLyrics = (text) => {
+    const song = JSON.parse(text)
+    if (!found.has(song.id)) {
+      found.set(song.id, null)
+      if (found.size > 50) found.delete(found.keys().next().value)
+      const at = new URLSearchParams(location.hash.slice(1)).get("lyrics") || "https://lrclib.net/api/get"
+      const ask = new URLSearchParams({ track_name: song.title, artist_name: song.artist, album_name: song.album, duration: song.seconds })
+      fetch(at + "?" + ask, { signal: AbortSignal.timeout(12000), referrerPolicy: "no-referrer" })
+        .then((res) => (res.ok ? res.json() : {}))
+        .catch(() => ({}))
+        .then((got) => found.set(song.id, String(got.syncedLyrics || "").slice(0, 60000)))
+    }
+    const lrc = found.get(song.id)
+    return lrc === null ? "" : JSON.stringify({ id: song.id, lrc })
+  }
+})()

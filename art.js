@@ -106,6 +106,40 @@
   }
 
   window.__btOrder = { base, keep, shuffled }
+  // A health check asks the service for things without playing, saving or
+  // changing anything, and says which of them still work.
+  const health = { results: [], running: false }
+  const runChecks = async (checks) => {
+    if (health.running) return
+    health.running = true
+    health.results = []
+    for (const [name, check] of checks) {
+      try {
+        const detail = await Promise.race([
+          check(),
+          new Promise((_, no) => setTimeout(() => no(new Error("no answer")), 8000)),
+        ])
+        health.results.push({ name, ok: true, detail: String(detail ?? "") })
+      } catch (e) {
+        health.results.push({ name, ok: false, detail: String(e?.message || e).slice(0, 80) })
+      }
+    }
+    health.running = false
+  }
+  // Fails a check whose answer came back without what the app reads from it.
+  const need = (value, what) => {
+    if (!value || (Array.isArray(value) && !value.length)) throw new Error("no " + what + " came back")
+    return value
+  }
+  // Changes when the service ships a new web player.
+  const fingerprint = (extra) => {
+    const names = [...(document.scripts || [])].map((s) => String(s.src).split("/").pop()).filter(Boolean)
+    let hash = 0
+    for (const c of names.sort().join() + extra) hash = (hash * 31 + c.charCodeAt(0)) >>> 0
+    return hash.toString(16)
+  }
+  window.__btHealth = { health, runChecks, need, fingerprint }
+
   // The app dropped its textures, so everything is due again.
   const forgetArt = () => {
     art.seen.clear()

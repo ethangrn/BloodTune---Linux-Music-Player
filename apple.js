@@ -144,7 +144,38 @@
   // Typing starts a search each time it pauses; only the newest may answer.
   let searches = 0
 
+  const { health, runChecks, need, fingerprint } = window.__btHealth
+  const check = (m) => {
+    const catalog = "/v1/catalog/" + m.storefrontId
+    const get = async (path, params) => (await m.api.music(path, params)).data
+    let song, album, artist
+    return runChecks([
+      ["Signed in", () => need(m.isAuthorized, "sign-in") && ""],
+      ["Search", async () => {
+        const found = await get(catalog + "/search", { term: "love", types: "songs,artists", limit: 5 })
+        song = need(found.results.songs?.data, "songs")[0].id
+        artist = need(found.results.artists?.data, "artists")[0].id
+      }],
+      ["Library", async () => need((await get("/v1/me/library/songs", { limit: 5 })).data, "songs") && ""],
+      ["Playlists", async () => need((await get("/v1/me/library/playlists", { limit: 5 })).data, "playlists") && ""],
+      ["Artist pages", async () => {
+        need((await get(catalog + "/artists/" + artist + "/view/top-songs", { limit: 5 })).data, "songs")
+        album = need((await get(catalog + "/artists/" + artist + "/albums", { limit: 5 })).data, "albums")[0].id
+      }],
+      ["Albums", async () => need((await get(catalog + "/albums/" + album + "/tracks", { limit: 5 })).data, "tracks") && ""],
+      ["Discover", async () => {
+        need((await get(catalog + "/charts", { types: "songs", limit: 5 })).results.songs?.[0]?.data, "chart")
+        need((await get("/v1/me/recommendations")).data, "picks")
+      }],
+      ["Lyrics", async () => {
+        const got = await get(catalog + "/songs/" + song + "/lyrics")
+        need(got.data?.[0]?.attributes?.ttml, "lyrics")
+      }],
+    ])
+  }
+
   const commands = {
+    check: () => check(mk()),
     search: (term) => run(async (m) => {
       const mine = ++searches
       const path = "/v1/catalog/" + m.storefrontId + "/search"
@@ -507,6 +538,9 @@
       position: Math.floor(m?.currentPlaybackTime || 0),
       duration: Math.floor(m?.currentPlaybackDuration || 0),
       results,
+      fingerprint: m ? fingerprint(window.MusicKit?.version || "") : "",
+      checks: health.results,
+      checking: health.running,
       found: state.found.map(row),
       listing: state.listing.map(row),
       picks_label: "Made for you",

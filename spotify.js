@@ -148,7 +148,32 @@
   // Typing starts a search each time it pauses; only the newest may answer.
   let searches = 0
 
+  const { health, runChecks, need, fingerprint } = window.__btHealth
+  const check = () => {
+    let artist, album
+    return runChecks([
+      ["Signed in", async () => need((await api("GET", "/me/player/devices")).devices, "device") && ""],
+      ["Search", async () => {
+        const got = await api("GET", "/search", { q: "love", type: "track,artist", limit: 5 })
+        need(got.tracks?.items, "songs")
+        artist = need(got.artists?.items, "artists")[0].id
+      }],
+      ["Library", async () => need((await api("GET", "/me/tracks", { limit: 5 })).items, "songs") && ""],
+      ["Playlists", async () => need((await api("GET", "/me/playlists", { limit: 5 })).items, "playlists") && ""],
+      ["Artist pages", async () => {
+        const got = await api("GET", "/artists/" + artist + "/albums", { limit: 5 })
+        album = need(got.items, "albums")[0].id
+      }],
+      ["Albums", async () => need((await api("GET", "/albums/" + album)).tracks?.items, "tracks") && ""],
+      ["Discover", async () => {
+        need((await api("GET", "/search", { q: "tag:new", type: "album", limit: 5 })).albums?.items, "releases")
+        need((await api("GET", "/me/top/tracks", { limit: 5 })).items, "top songs")
+      }],
+    ])
+  }
+
   const commands = {
+    check: () => check(),
     search: (term) => run(async () => {
       const mine = ++searches
       const got = await api("GET", "/search", { q: term, type: "track,artist", limit: 10 })
@@ -297,6 +322,9 @@
       backdrop: wantBackdrop(cover),
       position: Math.min(duration, Math.floor(((p?.progress_ms || 0) + moved) / 1000)),
       duration,
+      fingerprint: fingerprint("spotify"),
+      checks: health.results,
+      checking: health.running,
       results: state.results.map((s) => ({
         id: s.id, title: s.title, artist: s.artist, art: wantArt(s.art, 144), seconds: s.seconds,
       })),

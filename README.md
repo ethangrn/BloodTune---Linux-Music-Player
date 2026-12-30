@@ -17,6 +17,7 @@ update on their side can break it.
 - Five-band equalizer with 16 profiles, through PipeWire
 - Same-Wi-Fi jam: friends add songs from a phone, or from their own BloodTune
 - Sound output picker: speakers, headphones, Bluetooth, HDMI
+- Health check: when Apple or Spotify ship a new web player, the app tries its features and says if one broke
 - Updates from this repository: the app says when there is one and installs it when you ask
 
 ## Install

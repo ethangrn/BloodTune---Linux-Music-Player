@@ -257,6 +257,40 @@ fn output(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+/// How many features the last health check found broken.
+fn broken(s: State) -> u64 {
+    let n = 0
+    for i in 0..s.page.checks.len() { if !s.page.checks[i].ok { n += 1 } }
+    n
+}
+
+/// What still works with the service, one line a feature.
+fn health(mut v: ui.View<Msg>, s: State) {
+    let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Left)
+    let soft = text(mut v, 12.0, ui.FACE_REGULAR, white(0.55), .Left)
+    let name = text(mut v, 14.0, ui.FACE_MEDIUM, white(0.95), .Left)
+    let fine = text(mut v, 13.0, ui.FACE_SEMIBOLD, ui.Color.srgb(120, 220, 150, 1.0), .Right)
+    let bad = text(mut v, 13.0, ui.FACE_SEMIBOLD, ui.Color.srgb(255, 120, 130, 1.0), .Right)
+    let go = v.style(ui.Style { radius: 18.0, pad: ui.Insets.xy(10.0, 11.0), text_align: .Some(.Center), bg: .Some(white(0.14)), hover_bg: .Some(white(0.22)), pressed_opacity: .Some(0.6), color: .Some(white(1.0)), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+    let clipped = v.style(ui.Style { clip_children: true })
+    v.col("health", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 10.0 }) { mut v =>
+        v.text_box("title", "Health Check", .Fill, .Fixed(28.0), big)
+        v.text_box("what", "Asks for things only. Nothing is played or changed.", .Fill, .Fixed(16.0), soft)
+        v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            for i in 0..s.page.checks.len() {
+                v.col_ix(i, ui.Box { w: .Fixed(WIDE), gap: 2.0, style: clipped }) { mut v =>
+                    v.row("line", ui.Box { w: .Fixed(WIDE), align: .Center }) { mut v =>
+                        v.text_box("name", s.page.checks[i].name, .Fill, .Fixed(22.0), name)
+                        v.text_box("mark", if s.page.checks[i].ok { "Works" } else { "Broken" }, .Fixed(70.0), .Fixed(22.0), if s.page.checks[i].ok { fine } else { bad })
+                    }
+                    if !s.page.checks[i].ok { v.text_box("why", s.page.checks[i].detail, .Fixed(WIDE), .Fixed(16.0), soft) }
+                }
+            }
+        }
+        v.button_box("run", if s.page.checking { "Checking" } else { "Run check" }, .Fixed(WIDE), .Fixed(40.0), go, .RunCheck)
+    }
+}
+
 /// A newer version, along the top of every screen until it is dealt with.
 fn banner(mut v: ui.View<Msg>, s: State) {
     let words = text(mut v, 13.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
@@ -308,7 +342,8 @@ fn jam(mut v: ui.View<Msg>, s: State) {
         let service = if s.provider == .Spotify { "Spotify" } else { "Apple Music" }
         v.button_styled("out", "Sign out of $service", quit, .SignOut)
         v.button_styled("check", "Check for updates", quit, .CheckUpdate)
-        v.text_box("build", if s.update_note.is_empty() { "version 15" } else { s.update_note }, .Fill, .Fixed(16.0), soft)
+        v.button_styled("health", "Health check", quit, .Show { screen: .Health })
+        v.text_box("build", if s.update_note.is_empty() { "version 16" } else { s.update_note }, .Fill, .Fixed(16.0), soft)
     }
 }
 
@@ -661,6 +696,7 @@ fn screen_name(screen: Screen) -> str {
         .Artist => "artist",
         .Playlist => "playlist",
         .Output => "output",
+        .Health => "health",
     }
 }
 
@@ -689,12 +725,16 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             let problem = if !out { status(s) } else if s.problem == "starting Chrome" { "" } else { s.problem.clone() }
             if !problem.is_empty() { v.text_box("status", problem, .Fixed(WIDE), .Fixed(14.0), note) }
             if s.update != .Nothing { banner(mut v, s) }
+            if broken(s) > 0 && !s.page.checking && s.screen != .Health {
+                let alert = v.style(ui.Style { radius: 12.0, pad: ui.Insets.xy(8.0, 8.0), text_align: .Some(.Center), bg: .Some(ui.Color.srgb(236, 64, 92, 0.85)), color: .Some(white(1.0)), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+                v.button_box("alert", "Something stopped working. Tap to see.", .Fixed(WIDE), .Fixed(32.0), alert, .Show { screen: .Health })
+            }
             if out {
                 sign_in(mut v, s)
             } else {
-            // Keyed by the screen, so each one fades in as it arrives.
-            let arrive = v.style(ui.Style { fade_enter: true })
-            v.col(screen_name(s.screen), ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 8.0, align: .Center, style: arrive }) { mut v =>
+            // Keyed by the screen, so none inherits another's scroll. They switch at
+            // once: a fade here could leave a screen blank for seconds.
+            v.col(screen_name(s.screen), ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 8.0, align: .Center }) { mut v =>
                 match s.screen {
                     .Queue => queue(mut v, s),
                     .NowPlaying => now_playing(mut v, s),
@@ -706,6 +746,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     .Artist => artist(mut v, s),
                     .Playlist => playlist(mut v, s),
                 .Output => output(mut v, s),
+                .Health => health(mut v, s),
                 }
             }
             let elsewhere = s.screen != .NowPlaying && s.screen != .Queue && s.screen != .Equalizer

@@ -12,6 +12,10 @@ pub struct Playlist { id: str, name: str, art: str = "" }
 @derive(std.Json)
 pub struct Lyric { n: u64, now: bool, rows: Vec<str> }
 
+/// One line of the health check.
+@derive(std.Json)
+pub struct Check { name: str, ok: bool, detail: str = "" }
+
 @derive(std.Json)
 pub struct Song { id: str, title: str, artist: str, art: str = "", seconds: u64 = 0 }
 
@@ -67,6 +71,10 @@ pub struct Snapshot {
     blend: bool = false
     volume: u64 = 100
     autoplay: bool = false
+    /// Which build of the web player this is, and the last health check.
+    fingerprint: str = ""
+    checks: Vec<Check> = []
+    checking: bool = false
     /// The lyric lines around the one being sung.
     lyrics: Vec<Lyric> = []
     lyrics_note: str = ""
@@ -114,6 +122,7 @@ pub enum Msg {
     CopyLink
     PickOutput { sink: str, port: str }
     CheckUpdate
+    RunCheck
     Update
     Restart
     /// Starts the jam, or ends it.
@@ -147,6 +156,7 @@ pub enum Screen {
     Artist
     Playlist
     Output
+    Health
 }
 
 @derive(std.Eq, Copy)
@@ -226,6 +236,7 @@ pub fn command(s: State, msg: Msg) -> str {
     match msg {
         .Search | .Settle { .. } => "\"search\",${std.json.encode(s.query)}",
         .Library => "\"library\"",
+        .RunCheck => "\"check\"",
         .Show { screen } => match screen {
             .Playlists => "\"playlists\"",
             .Search => "\"discover\"",
@@ -600,6 +611,10 @@ pub fn main() -> u8 {
         let updater = Updater {}
         // Looked for at start, then about once an hour.
         let since_check: u64 = 0
+        // The web player last checked, so a new one is checked once.
+        let checked = std.sys.Fs.read_text("$config/checked") ?? ""
+        // Steps to wait, signed in, before checking, so the page has settled.
+        let due: u64 = 0
         try { update_start(mut updater, "check")? } catch { std.sys.IoError { .. } => () }
         let runner = ui.app.Runner.open<ui.app.Main, Msg>()
         defer runner.close()
@@ -647,6 +662,22 @@ pub fn main() -> u8 {
                 cmds.quit()
             }
             outputs(mut s, msg, since_check)
+            // Apple or Spotify shipped something new: see that it all still works.
+            let seen = "${s.page.fingerprint}\n"
+            if msg is .Tick && s.page.signed_in && !s.page.fingerprint.is_empty() && seen != checked {
+                due += 1
+                if due >= 12 {
+                    due = 0
+                    checked = seen.clone()
+                    cmds.send(Msg.RunCheck)
+                    try {
+                        std.sys.Fs.make_dir_all(config)?
+                        std.sys.write_text("$config/checked", checked)?
+                    } catch {
+                        std.sys.IoError { .. } => s.problem = "could not remember the health check",
+                    }
+                }
+            }
             visit(mut s, mut guest, msg)
             if msg is .Tick && s.provider != .Nobody {
                 serve(mut jam, guest_page, mut chrome, "", sites.script(s.provider))
@@ -742,7 +773,7 @@ test "picks the Apple Music tab" {
 test "no button has lost its command in a service's script" {
     provide { std.sys.Host } {
         let apple = std.sys.Fs.read_text("apple.js")?
-        for name in ["search", "library", "play", "toggle", "next", "previous", "clear", "shuffle", "repeat", "save", "share", "blend", "autoplay", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "discover", "pick"] {
+        for name in ["search", "library", "play", "toggle", "next", "previous", "clear", "shuffle", "repeat", "save", "share", "blend", "autoplay", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "discover", "pick", "check"] {
             assert apple.contains("\n    $name: ")
         }
         let spotify = std.sys.Fs.read_text("spotify.js")?
@@ -750,7 +781,7 @@ test "no button has lost its command in a service's script" {
             assert apple.contains("commands.$name = ")
         }
         // Spotify has no autoplay or blend, and the window hides those two.
-        for name in ["search", "library", "play", "toggle", "next", "previous", "clear", "shuffle", "repeat", "save", "share", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "discover", "pick"] {
+        for name in ["search", "library", "play", "toggle", "next", "previous", "clear", "shuffle", "repeat", "save", "share", "volume", "seek", "playlists", "open", "artist", "artistNamed", "album", "discover", "pick", "check"] {
             assert spotify.contains("\n    $name: ")
         }
     }

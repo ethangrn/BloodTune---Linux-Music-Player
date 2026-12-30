@@ -679,12 +679,104 @@
 
   const card = (a) => ({ id: a.id, name: a.name, art: wantArt(a.art, 192) })
 
+  // The player may only tell the time to the second. The sound itself knows it
+  // better, or else the moment the second changed does.
+  const second = { value: 0, since: 0 }
+  const exactly = (m) => {
+    const rough = m.currentPlaybackTime || 0
+    if (rough !== second.value) Object.assign(second, { value: rough, since: Date.now() })
+    const sound = [...(document.querySelectorAll?.("audio, video") || [])].find((e) => !e.paused && !e.muted && Math.abs(e.currentTime - rough) < 1.5)
+    if (sound) return sound.currentTime
+    return m.isPlaying && Number.isInteger(rough) ? rough + Math.min(1, (Date.now() - second.since) / 1000) : rough
+  }
+  const { makeJam, makeFollower, sameSong } = window.__btJam
+  const findSong = async (wanted) => {
+    const m = mk()
+    const catalog = "/v1/catalog/" + m.storefrontId
+    if (wanted.service === "apple" && /^\d+$/.test(wanted.catalog)) {
+      try {
+        const res = await m.api.music(catalog + "/songs/" + wanted.catalog)
+        const song = songs(res.data.data)[0]
+        if (song) return song
+      } catch (e) {
+        // Another country's catalog, perhaps, so look for it by name.
+      }
+    }
+    const res = await m.api.music(catalog + "/search", { term: wanted.title + " " + wanted.artist, types: "songs", limit: 10 })
+    return sameSong(songs(res.data.results.songs?.data), wanted)
+  }
+  // Our own queue and settings, put away while playing along with a jam.
+  let away = null
+  const follower = makeFollower({
+    at: () => exactly(mk()),
+    playing: () => !!mk().isPlaying,
+    loaded: () => !!away?.song && catalogId(mk().nowPlayingItem) === away.song,
+    load: async (now) => {
+      const m = mk()
+      if (!away) {
+        away = { at: queue.at(), repeat: m.repeatMode, autoplay: m.autoplayEnabled, blend: blend.on, song: "" }
+        if (blend.on) {
+          blend.on = false
+          m.volume = blend.volume
+        }
+      }
+      away.song = ""
+      const song = await findSong(now)
+      if (!away) return
+      if (!song) {
+        await m.pause()
+        throw new Error("Couldn't find " + now.title + " here")
+      }
+      queue.fresh(-1)
+      m.repeatMode = 0
+      m.autoplayEnabled = false
+      await m.setQueue({ songs: [song.catalog] })
+      if (!away) return
+      if (now.playing) await m.play()
+      away.song = catalogId(m.nowPlayingItem) || song.catalog
+    },
+    play: () => mk().play(),
+    pause: () => mk().pause(),
+    seek: (second) => mk().seekToTime(second),
+    failed: (why) => { state.error = why },
+  })
+  const party = makeJam({
+    service: "apple", state, queue, commands, find: findSong,
+    now: () => {
+      const m = mk()
+      const item = m?.nowPlayingItem
+      return {
+        id: catalogId(item), catalog: catalogId(item), title: item?.title || "", artist: item?.artistName || "", art: coverFor(item),
+        playing: !!m?.isPlaying, position: m ? exactly(m) : 0, duration: m?.currentPlaybackDuration || 0, shuffle, repeat: m?.repeatMode || 0,
+      }
+    },
+    follow: follower.follow,
+    unfollow: async () => {
+      follower.forget()
+      const was = away
+      away = null
+      const m = mk()
+      if (!was || !m) return
+      try {
+        await m.stop()
+        m.repeatMode = was.repeat
+        m.autoplayEnabled = was.autoplay
+        blend.on = was.blend
+        const at = Math.max(0, was.at)
+        queue.fresh(at)
+        if (state.results.length) await m.setQueue({ songs: state.results.map((s) => s.id), startWith: at })
+      } catch (e) {
+        state.error = String(e?.message || e)
+      }
+    },
+  })
+
   window.__bloodtune = (command, argument) => {
     const m = mk()
     // The best the web player offers is 256 kbps AAC; make sure it is asked for.
     const best = window.MusicKit?.PlaybackBitrate?.HIGH
     if (m && best && m.bitrate !== best) m.bitrate = best
-    if (m && commands[command]) commands[command](argument)
+    if (m && !party.route(command, argument) && commands[command]) commands[command](argument)
     const item = m?.nowPlayingItem
     if (item && catalogId(item) !== info.id) lookUp(m, catalogId(item))
     const cover = coverFor(item)
@@ -703,7 +795,7 @@
       state.loaded = true
       if (!state.results.length) commands.library()
     }
-    return JSON.stringify({
+    return JSON.stringify(party.dress({
       ready: !!m,
       signed_in: !!m?.isAuthorized,
       playing: !!m?.isPlaying,
@@ -752,6 +844,6 @@
       lyrics_note: id ? lyrics.note : "Play a song to see its lyrics",
       // A few at a time, to keep each reply small.
       images: art.ready.splice(0, 12),
-    })
+    }, wantArt, wantBackdrop, row))
   }
 })()

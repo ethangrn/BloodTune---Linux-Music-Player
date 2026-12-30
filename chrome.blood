@@ -12,6 +12,8 @@ pub struct Chrome {
     pending: std.bytes.Bytes = std.bytes.Bytes.new()
     next_id: u64 = 1
     session: str = ""
+    /// The tab that talks to other BloodTune apps, once a jam has needed it.
+    link: str = ""
     pub hidden: bool = false
 }
 
@@ -50,6 +52,7 @@ pub fn relaunch(mut c: Chrome, program: str, profile: str, hidden: bool) needs {
     old.abort()
     c.pending = std.bytes.Bytes.new()
     c.session = ""
+    c.link = ""
     c.hidden = hidden
 }
 
@@ -77,9 +80,15 @@ fn read_message(mut c: Chrome) -> str fails { Down } {
 /// Sends one command and returns its reply, skipping the events in between.
 /// `params` is a JSON object.
 fn call(mut c: Chrome, method: str, params: str) -> str fails { Down } {
+    let session = c.session.clone()
+    call_in(mut c, session, method, params)?
+}
+
+/// The same, in the tab `session` is attached to, or in Chrome itself for "".
+fn call_in(mut c: Chrome, session: str, method: str, params: str) -> str fails { Down } {
     let id = c.next_id
     c.next_id += 1
-    let to = if c.session.is_empty() { "" } else { ",\"sessionId\":${std.json.encode(c.session)}" }
+    let to = if session.is_empty() { "" } else { ",\"sessionId\":${std.json.encode(session)}" }
     let message = "{\"id\":$id,\"method\":\"$method\",\"params\":$params$to}"
     let out = std.bytes.Bytes.new()
     out.push_str(message)
@@ -101,12 +110,16 @@ pub fn reply_id(message: str) -> u64 {
     }
 }
 
-/// The session of the first tab showing `host`, from a `Target.getTargets` reply.
+/// The page that joins jams, in a tab of its own.
+pub const LINK_PAGE: str = "/link.html"
+
+/// The first tab showing `host`, from a `Target.getTargets` reply.
 pub fn find_target(reply: str, host: str) -> str fails { std.json.Bad, NotFound } {
     let bytes = std.bytes.of_str(reply)
     let targets = std.json.Cursor.new(bytes.view_of()).field("result")?.field("targetInfos")?
     while targets.next_elem()? is .Some(t) {
-        if t.str_or("type", "")? == "page" && t.str_or("url", "")?.contains(host) {
+        let url = t.str_or("url", "")?
+        if t.str_or("type", "")? == "page" && url.contains(host) && !url.ends_with(LINK_PAGE) {
             return t.field("targetId")?.as_str()?
         }
     }
@@ -117,14 +130,46 @@ fn attach(mut c: Chrome, host: str) fails { Down } {
     c.session = ""
     let targets = call(mut c, "Target.getTargets", "{}")?
     let target = try { find_target(targets, host)? } catch { _ => fail Down { why: "waiting for the Apple Music page" } }
-    let params = "{\"targetId\":${std.json.encode(target)},\"flatten\":true}"
-    let reply = call(mut c, "Target.attachToTarget", params)?
-    c.session = try {
-        let bytes = std.bytes.of_str(reply)
-        std.json.Cursor.new(bytes.view_of()).field("result")?.field("sessionId")?.as_str()?
-    } catch {
-        _ => fail Down { why: "could not attach to the Apple Music page" }
+    c.session = join_tab(mut c, target)?
+}
+
+fn result_text(reply: str, name: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(reply)
+    std.json.Cursor.new(bytes.view_of()).field("result")?.field(name)?.as_str()?
+}
+
+fn join_tab(mut c: Chrome, target: str) -> str fails { Down } {
+    let reply = call_in(mut c, "", "Target.attachToTarget", "{\"targetId\":${std.json.encode(target)},\"flatten\":true}")?
+    result_text(reply, "sessionId") catch { _ => fail Down { why: "could not attach to the page" } }
+}
+
+/// Tells the jam's tab `text` and returns its answer, opening the tab at `page`
+/// if need be. Fails while it is still loading.
+pub fn ask_link(mut c: Chrome, page: str, text: str) -> str fails { Down } {
+    if c.link.is_empty() {
+        // Chrome too old for hidden tabs opens an ordinary one instead.
+        let reply = call_in(mut c, "", "Target.createTarget", "{\"url\":${std.json.encode(page)},\"hidden\":true}")?
+        let target = result_text(reply, "targetId") catch { _ => fail Down { why: "could not open the jam's tab" } }
+        c.link = join_tab(mut c, target)?
     }
+    let script = "window.__btLink(${std.json.encode(text)})"
+    let params = "{\"expression\":${std.json.encode(script)},\"returnByValue\":true}"
+    let link = c.link.clone()
+    let reply = call_in(mut c, link, "Runtime.evaluate", params)?
+    // The tab itself is gone, rather than still loading.
+    if reply.contains("Session with given id not found") { c.link = "" }
+    try {
+        let bytes = std.bytes.of_str(reply)
+        std.json.Cursor.new(bytes.view_of()).field("result")?.field("result")?.field("value")?.as_str()?
+    } catch {
+        _ => fail Down { why: "the jam's tab is still loading" }
+    }
+}
+
+/// Leaves any jam, so the others are told rather than left hanging.
+pub fn end_link(mut c: Chrome) {
+    if c.link.is_empty() { return }
+    let _ = ask_link(mut c, "", "{\"turn\":-1,\"mode\":\"off\"}") catch { _ => "" }
 }
 
 /// Runs `script` in the page on `host` and returns the string it evaluates to.
@@ -145,6 +190,7 @@ pub fn evaluate(mut c: Chrome, host: str, script: str) -> str fails { Down } {
 
 /// Asks Chrome to quit, so it saves the sign-in, and stops it if it will not.
 pub fn close(move c: Chrome) needs { std.sys.Process } {
+    end_link(mut c)
     c.session = ""
     let _ = call(mut c, "Browser.close", "{}") catch { _ => "" }
     let Chrome { child, .. } = move c

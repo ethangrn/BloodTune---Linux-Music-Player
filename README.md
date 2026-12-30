@@ -19,7 +19,8 @@ update on their side can break it.
 - Time-synced lyrics and moving covers (Apple Music)
 - Auto blend: the next song's preview fades in over the end of this one (Apple Music)
 - Five-band equalizer with 16 profiles, through PipeWire
-- Same-Wi-Fi jam: friends add songs from a phone, or from their own BloodTune
+- Jams between BloodTune apps, from anywhere: switch it on, share the 6-character code, and everyone controls one queue while the music plays in step on each computer, from each person's own subscription
+- Friends without the app can add songs from a phone's browser on the same Wi-Fi
 - Sound output picker: speakers, headphones, Bluetooth, HDMI
 - Health check: when Apple or Spotify ship a new web player, the app tries its features and says if one broke
 - Updates from this repository: the app says when there is one and installs it when you ask
@@ -61,6 +62,11 @@ against the real service.
 ## Good to know
 
 - Audio is what the web players stream. There is no lossless.
-- The jam is plain HTTP on port 8787. Anyone with the link on your network can
-  add songs until you end it.
+- Jam apps find each other through [PeerJS](https://peerjs.com)'s free public server and
+  a Google STUN server, then talk directly and encrypted. Friends in a jam can see
+  each other's IP address. Two very strict networks may not connect.
+- Anyone with your jam code can join while the jam is on. The code changes each time
+  the app opens. Only song names, times and button presses are shared, never audio.
+- The phone link is plain HTTP on port 8787. Anyone with it on your network can add
+  songs until you switch the jam off.
 - Your sign-in stays in `~/.local/share/bloodtune` on your computer.

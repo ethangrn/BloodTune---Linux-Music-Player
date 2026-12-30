@@ -21,15 +21,15 @@ if command -v apt-get >/dev/null; then
   $sudo apt-get update -qq || true
   $sudo apt-get install -y curl unzip libwayland-dev libxcb1-dev libxcb-randr0-dev \
     libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev libharfbuzz-dev \
-    libfontconfig-dev libdbus-1-dev libvulkan1 mesa-vulkan-drivers xvfb wl-clipboard xclip pipewire pipewire-pulse
+    libfontconfig-dev libdbus-1-dev libvulkan1 mesa-vulkan-drivers git pulseaudio-utils xvfb wl-clipboard xclip pipewire pipewire-pulse
   $sudo apt-get install -y clang-19 || $sudo apt-get install -y clang
 elif command -v dnf >/dev/null; then
   $sudo dnf install -y clang curl unzip wayland-devel libxcb-devel libxkbcommon-devel \
     libxkbcommon-x11-devel freetype-devel harfbuzz-devel fontconfig-devel dbus-devel \
-    vulkan-loader mesa-vulkan-drivers xorg-x11-server-Xvfb wl-clipboard xclip pipewire pipewire-utils pipewire-pulseaudio
+    vulkan-loader mesa-vulkan-drivers xorg-x11-server-Xvfb git pulseaudio-utils wl-clipboard xclip pipewire pipewire-utils pipewire-pulseaudio
 elif command -v pacman >/dev/null; then
   $sudo pacman -S --needed --noconfirm base-devel clang curl unzip wayland libxcb libxkbcommon \
-    libxkbcommon-x11 freetype2 harfbuzz fontconfig dbus vulkan-icd-loader xorg-server-xvfb wl-clipboard xclip pipewire
+    libxkbcommon-x11 freetype2 harfbuzz fontconfig dbus vulkan-icd-loader xorg-server-xvfb git libpulse wl-clipboard xclip pipewire
   # The equalizer needs PipeWire to be the sound server. Swapping out PulseAudio
   # is the user's call, so it is only mentioned.
   if pacman -Qq pulseaudio >/dev/null 2>&1; then

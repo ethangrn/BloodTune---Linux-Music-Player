@@ -1,0 +1,70 @@
+/// Where the computer plays sound: speakers, headphones, Bluetooth and so on.
+/// Choosing one changes it for the whole computer.
+namespace bloodtune
+
+/// One place to play: a device, and the jack or socket on it if it has several.
+pub struct Output {
+    sink: str
+    port: str = ""
+    name: str
+    on: bool = false
+}
+
+/// Reads `pactl --format=json list sinks`. The equalizer's own entry is left out.
+pub fn read_outputs(json: str, current: str) -> Vec<Output> fails { std.json.Bad } {
+    let found: Vec<Output> = []
+    let bytes = std.bytes.of_str(json)
+    let sinks = std.json.Cursor.new(bytes.view_of())
+    while sinks.next_elem()? is .Some(sink) {
+        let id = sink.str_or("name", "")?
+        if id.is_empty() || id.starts_with("bloodtune_eq") { continue }
+        let title = sink.str_or("description", id)?
+        let active = sink.str_or("active_port", "")?
+        let ports: Vec<Output> = []
+        if sink.opt_field("ports")? is .Some(list) {
+            let each = list
+            while each.next_elem()? is .Some(port) {
+                if port.str_or("availability", "")? == "not available" { continue }
+                let jack = port.str_or("name", "")?
+                let label = port.str_or("description", jack)?
+                ports.push(Output { sink: id.clone(), port: jack.clone(), name: "$label - $title", on: id == current && jack == active })
+            }
+        }
+        if ports.len() > 1 {
+            for i in 0..ports.len() {
+                found.push(Output { sink: ports[i].sink.clone(), port: ports[i].port.clone(), name: ports[i].name.clone(), on: ports[i].on })
+            }
+        } else {
+            found.push(Output { sink: id.clone(), name: title.clone(), on: id == current })
+        }
+    }
+    found
+}
+
+fn pactl(args: [str]) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("env")
+    std.sys.arg(mut cmd, "LC_ALL=C")
+    std.sys.arg(mut cmd, "pactl")
+    for i in 0..args.len() { std.sys.arg(mut cmd, args[i]) }
+    let out = std.sys.Process.run(cmd) catch { _ => fail std.sys.io(std.sys.IoKind.NotFound, "pactl") }
+    out.stdout.clone()
+}
+
+pub fn list_outputs() -> Vec<Output> needs { std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let current = pactl(["get-default-sink"])?
+    read_outputs(pactl(["--format=json", "list", "sinks"])?, current.trim())?
+}
+
+pub fn use_output(sink: str, port: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = pactl(["set-default-sink", sink.clone()])?
+    if !port.is_empty() { let _ = pactl(["set-sink-port", sink.clone(), port.clone()])? }
+}
+
+test "lists devices and their sockets, without the equalizer" {
+    let json = "[{\"name\":\"card\",\"description\":\"Built-in Audio\",\"active_port\":\"spk\",\"ports\":[{\"name\":\"spk\",\"description\":\"Speakers\",\"availability\":\"availability unknown\"},{\"name\":\"hp\",\"description\":\"Headphones\",\"availability\":\"available\"},{\"name\":\"gone\",\"description\":\"Line Out\",\"availability\":\"not available\"}]},{\"name\":\"bt\",\"description\":\"AirPods\",\"ports\":[]},{\"name\":\"bloodtune_eq\",\"description\":\"Equalizer\"}]"
+    let list = read_outputs(json, "card")?
+    assert list.len() == 3
+    assert list[0].name == "Speakers - Built-in Audio" && list[0].on
+    assert list[1].port == "hp" && !list[1].on
+    assert list[2].name == "AirPods" && !list[2].on
+}

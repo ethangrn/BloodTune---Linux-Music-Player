@@ -112,6 +112,10 @@ pub enum Msg {
     JamSearch
     JamAdd { id: str }
     CopyLink
+    PickOutput { sink: str, port: str }
+    CheckUpdate
+    Update
+    Restart
     /// Starts the jam, or ends it.
     Jam
     Blend
@@ -142,6 +146,15 @@ pub enum Screen {
     Equalizer
     Artist
     Playlist
+    Output
+}
+
+@derive(std.Eq, Copy)
+pub enum Update {
+    Nothing
+    Available
+    Installing
+    Installed
 }
 
 pub struct State {
@@ -182,6 +195,11 @@ pub struct State {
     theirs: JamState = JamState {}
     added: Set<str> = Set.new()
     jam_note: str = ""
+    outputs: Vec<Output> = []
+    output_problem: str = ""
+    /// What to say about updates, and whether there is one to install or restart into.
+    update_note: str = ""
+    update: Update = .Nothing
     frame: u64 = 0
     /// The moving cover's texture, and the frame waiting to go into it.
     moving: Option<ui.ImageId> = .None
@@ -231,7 +249,7 @@ pub fn command(s: State, msg: Msg) -> str {
         .Repeat => "\"repeat\"",
         .Save => "\"save\"",
         .Share => "\"share\"",
-        .Tick | .SignIn { .. } | .SignOut | .ClientId { .. } | .Query { .. } | .Band { .. } | .Release | .Flush | .Scrub { .. } | .JamPaste { .. } | .Join | .Leave | .JamTerm { .. } | .JamSearch | .JamAdd { .. } | .CopyLink | .Preset { .. } | .Find | .Jam | .Frame => "\"state\"",
+        .Tick | .SignIn { .. } | .SignOut | .ClientId { .. } | .Query { .. } | .Band { .. } | .Release | .Flush | .Scrub { .. } | .JamPaste { .. } | .Join | .Leave | .JamTerm { .. } | .JamSearch | .JamAdd { .. } | .CopyLink | .PickOutput { .. } | .CheckUpdate | .Update | .Restart | .Preset { .. } | .Find | .Jam | .Frame => "\"state\"",
         .Blend => "\"blend\"",
         .Autoplay => "\"autoplay\"",
         .Volume { percent } => "\"volume\",$percent",
@@ -318,6 +336,7 @@ pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
         return
     }
     if msg is .Join | .Leave | .JamSearch | .JamAdd { .. } | .CopyLink { return }
+    if msg is .PickOutput { .. } | .CheckUpdate | .Update | .Restart { return }
     if msg is .Scrub { second } {
         s.scrub = .Some(second)
         return
@@ -437,6 +456,40 @@ fn has_xvfb() -> std.sys.Command {
     cmd
 }
 
+/// Takes in what `update.sh` said.
+fn update_news(mut s: State, said: str) {
+    if said.is_empty() { return }
+    if said == "available" {
+        s.update = .Available
+        s.update_note = ""
+    } else if said == "current" {
+        s.update_note = "You're up to date"
+    } else if said == "updated" {
+        s.update = .Installed
+    } else {
+        s.update = .Nothing
+        s.update_note = said.clone()
+    }
+}
+
+/// Lists the outputs while their screen is up, and switches to a chosen one.
+fn outputs(mut s: State, msg: Msg, step: u64) needs { std.sys.Process } {
+    let chosen = msg is .PickOutput { .. }
+    if msg is .PickOutput { sink, port } {
+        try { use_output(sink, port)? } catch { std.sys.IoError { .. } => s.output_problem = "Couldn't switch output" }
+    }
+    let opened = msg is .Show { screen: .Output }
+    // Looked at again now and then, so plugging something in shows up.
+    if opened || chosen || (msg is .Tick && s.screen == .Output && step % 4 == 0) {
+        try {
+            s.outputs = list_outputs()?
+            s.output_problem = ""
+        } catch {
+            std.sys.IoError { .. } | std.json.Bad { .. } => s.output_problem = "Can't list outputs (is pactl installed?)",
+        }
+    }
+}
+
 /// Everything about being in a friend's jam.
 fn visit(mut s: State, mut guest: Guest, msg: Msg) needs { std.sys.Net } {
     if msg is .Leave {
@@ -544,6 +597,10 @@ pub fn main() -> u8 {
         }
         let jam = Jam {}
         let guest = Guest {}
+        let updater = Updater {}
+        // Looked for at start, then about once an hour.
+        let since_check: u64 = 0
+        try { update_start(mut updater, "check")? } catch { std.sys.IoError { .. } => () }
         let runner = ui.app.Runner.open<ui.app.Main, Msg>()
         defer runner.close()
         let state = State { provider: account.provider, client: account.client.clone(), eq: gains, eq_problem: eq_problem.clone() }
@@ -569,6 +626,27 @@ pub fn main() -> u8 {
                 return
             }
             if msg is .CopyLink { copy(s.jam_link) }
+            if msg is .Tick {
+                since_check += 1
+                if since_check >= 7200 && s.update == .Nothing {
+                    since_check = 0
+                    try { update_start(mut updater, "check")? } catch { std.sys.IoError { .. } => () }
+                }
+                update_news(mut s, update_poll(mut updater))
+            }
+            if msg is .CheckUpdate && !updater_busy(updater) {
+                s.update_note = "Checking"
+                try { update_start(mut updater, "check")? } catch { std.sys.IoError { .. } => s.update_note = "Can't check right now" }
+            }
+            if msg is .Update && !updater_busy(updater) {
+                s.update = .Installing
+                try { update_start(mut updater, "apply")? } catch { std.sys.IoError { .. } => s.update = .Available }
+            }
+            if msg is .Restart {
+                reopen()
+                cmds.quit()
+            }
+            outputs(mut s, msg, since_check)
             visit(mut s, mut guest, msg)
             if msg is .Tick && s.provider != .Nobody {
                 serve(mut jam, guest_page, mut chrome, "", sites.script(s.provider))
@@ -639,6 +717,7 @@ pub fn main() -> u8 {
         close(move chrome)
         shut(move jam)
         guest_shut(move guest)
+        update_shut(move updater)
         eq_shut(move equalizer)
         0
     }

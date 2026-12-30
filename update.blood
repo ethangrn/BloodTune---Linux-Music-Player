@@ -1,0 +1,40 @@
+/// Updates, run by `update.sh` beside the app so the window never waits.
+namespace bloodtune
+
+pub struct Updater {
+    job: Vec<std.sys.IoChild> = Vec.new_linear<std.sys.IoChild>()
+}
+
+pub fn updater_busy(u: Updater) -> bool { !u.job.is_empty() }
+
+/// Starts `update.sh check` or `update.sh apply`, unless one is running.
+pub fn update_start(mut u: Updater, what: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    if !u.job.is_empty() { return }
+    let cmd = std.sys.command("bash")
+    std.sys.arg(mut cmd, "update.sh")
+    std.sys.arg(mut cmd, what)
+    u.job.push_linear(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?)
+}
+
+/// What the finished job said, or "" while it runs or when there is none.
+pub fn update_poll(mut u: Updater) -> str needs { std.sys.Process } {
+    if u.job.is_empty() { return "" }
+    let done = u.job[0].try_wait() catch { _ => .None }
+    if done is .None { return "" }
+    let child = u.job.pop_linear() catch { _ => return "" }
+    let out = child.close() catch { _ => return "" }
+    out.stdout.trim().clone()
+}
+
+pub fn update_shut(move u: Updater) needs { std.sys.Process } {
+    let Updater { job, .. } = move u
+    job.drain_with { move child => child.abort() }
+}
+
+/// Opens the new version once this one has gone.
+pub fn reopen() needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "setsid sh -c 'sleep 2; exec ./bloodtune' </dev/null >/dev/null 2>&1 &")
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}

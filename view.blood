@@ -79,6 +79,7 @@ fn now_playing(mut v: ui.View<Msg>, s: State) {
                 v.text_box("artist", s.page.artist, .Fill, .Fixed(22.0), artist)
                 if !s.page.artist.is_empty() { v.on_click(Msg.ArtistNamed { name: s.page.artist.clone() }) }
             }
+            button(mut v, "output", .Loud, 19.0, 30.0, white(0.4), .Show { screen: .Output })
             button(mut v, "save", .Heart, 18.0, 30.0, white(if s.page.saved { 1.0 } else { 0.4 }), .Save)
         }
         controls(mut v, s)
@@ -234,6 +235,45 @@ fn lyrics(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+/// Where sound can go; the lit one is in use.
+fn output(mut v: ui.View<Msg>, s: State) {
+    let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Left)
+    let soft = text(mut v, 12.0, ui.FACE_REGULAR, white(0.55), .Left)
+    v.col("output", ui.Box { w: .Fixed(WIDE), h: .Fill, gap: 10.0 }) { mut v =>
+        v.text_box("title", "Sound Output", .Fill, .Fixed(28.0), big)
+        v.text_box("what", "This changes it for your whole computer.", .Fill, .Fixed(16.0), soft)
+        if !s.output_problem.is_empty() { v.text_box("why", s.output_problem, .Fill, .Fixed(18.0), soft) }
+        v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            for i in 0..s.outputs.len() {
+                let on = s.outputs[i].on
+                let row = v.style(ui.Style { radius: 12.0, bg: .Some(white(if on { 0.6 } else { 0.08 })), hover_opacity: .Some(0.85), pressed_opacity: .Some(0.6), clip_children: true })
+                let name = text(mut v, 13.0, ui.FACE_MEDIUM, if on { ui.Color.srgb(40, 40, 46, 1.0) } else { white(0.95) }, .Left)
+                v.col_ix(i, ui.Box { w: .Fixed(WIDE), h: .Fixed(46.0), pad: ui.Insets.xy(14.0, 13.0), style: row }) { mut v =>
+                    v.text_box("name", s.outputs[i].name, .Fill, .Fixed(20.0), name)
+                }
+                v.on_click(Msg.PickOutput { sink: s.outputs[i].sink.clone(), port: s.outputs[i].port.clone() })
+            }
+        }
+    }
+}
+
+/// A newer version, along the top of every screen until it is dealt with.
+fn banner(mut v: ui.View<Msg>, s: State) {
+    let words = text(mut v, 13.0, ui.FACE_SEMIBOLD, white(0.97), .Left)
+    let pane = v.style(ui.Style { radius: 12.0, bg: .Some(white(0.14)), fade_enter: true })
+    let go = v.style(ui.Style { radius: 9.0, bg: .Some(white(0.9)), hover_opacity: .Some(0.85), color: .Some(ui.Color.srgb(40, 40, 46, 1.0)), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(12.0, 6.0) })
+    v.row("banner", ui.Box { w: .Fixed(WIDE), h: .Fixed(40.0), gap: 8.0, align: .Center, style: pane, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+        let say = match s.update {
+            .Installing => "Updating, about a minute",
+            .Installed => "Update ready",
+            _ => "Update available",
+        }
+        v.text_box("say", say, .Fill, .Fixed(18.0), words)
+        if s.update == .Available { v.button_styled("update", "Update", go, .Update) }
+        if s.update == .Installed { v.button_styled("restart", "Restart", go, .Restart) }
+    }
+}
+
 /// Hosting a jam, or joining a friend's.
 fn jam(mut v: ui.View<Msg>, s: State) {
     let big = text(mut v, 22.0, ui.FACE_BOLD, white(0.97), .Center)
@@ -267,7 +307,8 @@ fn jam(mut v: ui.View<Msg>, s: State) {
         }
         let service = if s.provider == .Spotify { "Spotify" } else { "Apple Music" }
         v.button_styled("out", "Sign out of $service", quit, .SignOut)
-        v.text_box("build", "version 14", .Fill, .Fixed(16.0), soft)
+        v.button_styled("check", "Check for updates", quit, .CheckUpdate)
+        v.text_box("build", if s.update_note.is_empty() { "version 15" } else { s.update_note }, .Fill, .Fixed(16.0), soft)
     }
 }
 
@@ -619,6 +660,7 @@ fn screen_name(screen: Screen) -> str {
         .Equalizer => "equalizer",
         .Artist => "artist",
         .Playlist => "playlist",
+        .Output => "output",
     }
 }
 
@@ -646,6 +688,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             let out = s.provider == .Nobody
             let problem = if !out { status(s) } else if s.problem == "starting Chrome" { "" } else { s.problem.clone() }
             if !problem.is_empty() { v.text_box("status", problem, .Fixed(WIDE), .Fixed(14.0), note) }
+            if s.update != .Nothing { banner(mut v, s) }
             if out {
                 sign_in(mut v, s)
             } else {
@@ -662,6 +705,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     .Equalizer => equalizer(mut v, s),
                     .Artist => artist(mut v, s),
                     .Playlist => playlist(mut v, s),
+                .Output => output(mut v, s),
                 }
             }
             let elsewhere = s.screen != .NowPlaying && s.screen != .Queue && s.screen != .Equalizer

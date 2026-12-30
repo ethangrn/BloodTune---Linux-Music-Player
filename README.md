@@ -16,6 +16,8 @@ update on their side can break it.
 - Auto blend: the next song's preview fades in over the end of this one (Apple Music)
 - Five-band equalizer with 16 profiles, through PipeWire
 - Same-Wi-Fi jam: friends add songs from a phone, or from their own BloodTune
+- Sound output picker: speakers, headphones, Bluetooth, HDMI
+- Updates from this repository: the app says when there is one and installs it when you ask
 
 ## Install
 

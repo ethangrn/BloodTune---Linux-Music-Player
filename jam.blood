@@ -1,6 +1,6 @@
-/// The jam: while it is on, friends on the same Wi-Fi open its link on a phone,
-/// or paste it into their own Bloodtune, search, and add songs to the queue. The
-/// host answers nothing but those two things.
+/// The jam's door for phones: while it is on, friends on the same Wi-Fi open its
+/// link in a browser, search, and add songs to the queue. The host answers nothing
+/// but those two things. Other BloodTune apps come in by code instead; see link.js.
 namespace bloodtune
 
 const PORT: u16 = 8787
@@ -22,13 +22,19 @@ fn lan_address() -> str needs { std.sys.Net } fails { std.sys.IoError } {
     "127.0.0.1"
 }
 
-pub fn start(mut jam: Jam) needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
-    stop(mut jam)
+/// `n` letters and digits that can't be mistaken for each other.
+pub fn random_code(n: u64) -> str needs { std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let code = ""
-    for byte in std.sys.Random.bytes(10)? {
+    for byte in std.sys.Random.bytes(n)? {
         let at = byte.to_u64() % LETTERS.len()
         code.push(LETTERS[at..at + 1])
     }
+    code
+}
+
+pub fn start(mut jam: Jam) needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    stop(mut jam)
+    let code = random_code(10)?
     let fd = std.sys.Net.listen(std.sys.SocketAddr.unspecified(PORT), std.sys.ListenOptions {})?
     std.sys.Net.set_nonblocking(fd, true) catch {
         e => {

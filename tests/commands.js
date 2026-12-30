@@ -86,6 +86,7 @@ async function run(service) {
   }
 
   eval(read("art.js"))
+  eval(read("jam.js"))
   eval(read(service + ".js"))
   const snap = () => JSON.parse(window.__bloodtune("state"))
   const send = async (command, arg) => {
@@ -188,10 +189,81 @@ async function counting() {
   Date.now = real
 }
 
+// A host and a guest, each with a pretend service, and the news carried by hand.
+async function jams() {
+  console.log("jams")
+  global.document = { createElement: () => anything(), scripts: [], body: anything() }
+  const app = (service, ids) => {
+    const window = (global.window = {})
+    eval(read("art.js"))
+    eval(read("jam.js"))
+    const song = (id) => ({ id: service + id, title: "Song " + id, artist: "Artist", art: "", seconds: 100 })
+    const state = { results: ids.map(song), found: [], listing: [], favorites: [], charts: [], likeSongs: [], error: "" }
+    const me = { state, song, at: 0, playing: false, pos: 10, did: [], seeks: 0, loads: [] }
+    me.queue = window.__btOrder.makeQueue(state, () => state.results[me.at], (s) => s === state.results[me.at])
+    const commands = {
+      ...window.__btOrder.queueCommands(state, me.queue),
+      toggle: () => { me.playing = !me.playing }, seek: (s) => { me.pos = s }, play: (i) => { me.at = Number(i) },
+      next: () => { me.at++ }, previous: () => { me.at-- }, shuffle() {}, repeat() {}, volume: (v) => { me.volume = v },
+      save: () => { me.did.push("save") },
+    }
+    const follower = window.__btJam.makeFollower({
+      at: () => me.pos, playing: () => me.playing, loaded: () => me.loads.length > 0,
+      load: async (now) => { me.loads.push(now.title); me.playing = now.playing; me.pos = 0 },
+      play: async () => { me.playing = true }, pause: async () => { me.playing = false }, seek: async (s) => { me.seeks++; me.pos = s }, failed() {},
+    })
+    me.jam = window.__btJam.makeJam({
+      service, state, queue: me.queue, commands, follow: follower.follow, unfollow: () => { me.left = true },
+      find: async (w) => window.__btJam.sameSong([4, 5, 6].map(song), w),
+      now: () => ({ ...(state.results[me.at] || {}), playing: me.playing, position: me.pos, duration: 100, shuffle: false, repeat: 0 }),
+    })
+    me.press = (c, a) => me.jam.route(c, a) || (commands[c]?.(a), false)
+    me.sees = () => me.jam.dress({ results: [] }, (u) => u, () => "", (s) => ({ id: s.id, title: s.title }))
+    return me
+  }
+  const host = app("apple", [1, 2, 3]), guest = app("spotify", [7, 8])
+  let status = "ready"
+  const carry = async () => {
+    for (let i = 0; i < 3; i++) {
+      const h = JSON.parse(host.jam.give()), g = JSON.parse(guest.jam.give()), now = Date.now()
+      const got = (list) => list.map((message) => ({ at: now, message }))
+      host.jam.take(JSON.stringify({ turn: h.turn, status, people: 1, now, got: got(g.send) }))
+      guest.jam.take(JSON.stringify({ turn: g.turn, status: "joined", now, got: got(h.send) }))
+      await wait(5)
+    }
+  }
+  const titles = () => guest.sees().results.map((s) => s.title.slice(5)).join()
+  host.press("jamStart", "abc234|ws://x"); host.playing = true
+  guest.press("jamJoin", "nope|ws://x"); expect(!guest.jam.trying && /6 letters/.test(guest.jam.note), "a code of the wrong length is not tried")
+  guest.press("jamJoin", "ABC 234|ws://x"); expect(JSON.parse(guest.jam.give()).code === "abc234", "a code can be typed with capitals and a space")
+  await carry()
+  expect(guest.jam.joined && titles() === "2,3" && guest.sees().title === "Song 1", "the guest sees the host's song and queue")
+  expect(guest.loads.join() === "Song 1" && guest.playing && Math.abs(guest.pos - host.pos) < 1, "and hears it from the same place")
+  guest.press("move", "1,0"); expect(titles() === "3,2", "a guest's move shows at once")
+  await carry(); expect(host.state.results.map((s) => s.title.slice(5)).join() === "1,3,2" && titles() === "3,2", "a guest moves a song")
+  guest.press("remove", "1"); await carry(); expect(titles() === "3", "a guest removes a song")
+  guest.state.found = [guest.song(5), guest.song(6), guest.song(9)]
+  guest.press("queueLast", "spotify5"); guest.press("queueNext", "spotify6"); await carry()
+  expect(titles() === "6,3,5" && host.state.results[1].id === "apple6", "a guest's songs are found in the host's service")
+  guest.press("queueLast", "spotify9"); await carry(); expect(titles() === "6,3,5", "one the host doesn't have is left out")
+  guest.press("next"); await carry(); expect(guest.sees().title === "Song 6" && guest.loads.at(-1) === "Song 6", "a guest skips, for everyone")
+  guest.press("toggle"); expect(!guest.sees().playing, "a pause shows at once")
+  await carry(); expect(!host.playing && !guest.playing, "a guest pauses, for everyone")
+  guest.press("volume", 20); expect(guest.volume === 20 && host.volume === undefined, "the volume is your own")
+  guest.press("playFound", 1); await carry(); expect(host.state.results[host.at].title === "Song 6", "a guest plays a song now")
+  const before = host.did.length
+  host.jam.take(JSON.stringify({ turn: JSON.parse(host.jam.give()).turn, status, people: 1, now: 0, got: [{ at: 0, message: { do: "save" } }, { at: 0, message: { do: "constructor" } }, { at: 0, message: null }] }))
+  expect(host.did.length === before, "a guest can do nothing else")
+  guest.jam.take(JSON.stringify({ turn: JSON.parse(guest.jam.give()).turn, status: "joined", now: 0, got: [{ at: 0, message: { end: true } }] }))
+  expect(!guest.jam.joined && guest.left && guest.jam.note === "The jam has ended", "the end of the jam gives the guest their own queue back")
+  host.press("jamStop"); expect(JSON.parse(host.jam.give()).mode === "off", "the switch turns it off")
+}
+
 ;(async () => {
   await run("apple")
   await counting()
   await run("spotify")
+  await jams()
   console.log(failures ? failures + " failed" : "all passed")
   process.exit(failures ? 1 : 0)
 })()

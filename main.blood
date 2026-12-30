@@ -25,6 +25,19 @@ pub struct Song { id: str, title: str, artist: str, art: str = "", seconds: u64 
 @derive(std.Json)
 pub struct Image { key: str, size: u64, height: u64, pixels: str }
 
+/// The jam with other BloodTune apps: hosting one, in a friend's, or on the way in.
+@derive(std.Json)
+pub struct Party {
+    hosting: bool = false
+    joined: bool = false
+    trying: bool = false
+    note: str = ""
+    /// How many friends are in the one being hosted.
+    people: u64 = 0
+}
+
+fn Party.on(p: Party) -> bool { p.hosting || p.joined || p.trying }
+
 /// What `page.js` reports.
 @derive(std.Json)
 pub struct Snapshot {
@@ -76,6 +89,7 @@ pub struct Snapshot {
     repeat: u64 = 0
     saved: bool = false
     jam_added: u64 = 0
+    jam: Party = Party {}
     /// The song has a moving cover.
     motion: bool = false
     blend: bool = false
@@ -133,20 +147,21 @@ pub enum Msg {
     Repeat
     Save
     Share
-    /// A jam link being pasted, joining it, and leaving.
-    JamPaste { text: str }
+    /// A friend's jam code being typed, joining by it, and leaving.
+    JamTyped { text: str }
     Join
     Leave
-    JamTerm { text: str }
-    JamSearch
-    JamAdd { id: str }
+    /// Copies this app's own code, or the link for phones.
+    CopyCode
     CopyLink
+    /// Carries news between the player and the others in a jam.
+    Sync
     PickOutput { sink: str, port: str }
     CheckUpdate
     RunCheck
     Update
     Restart
-    /// Starts the jam, or ends it.
+    /// The jam's switch.
     Jam
     Blend
     Autoplay
@@ -221,15 +236,15 @@ pub struct State {
     problem: str = "starting Chrome"
     /// Art already uploaded to the window, by the key `page.js` gave it.
     images: Map<str, ui.ImageId> = Map.new()
-    /// The link friends paste while a jam is on.
+    /// The code others join by, new each time the app opens, and the link phones
+    /// open while a jam is on.
+    jam_code: str = ""
     jam_link: str = ""
-    /// The link of a friend's jam: as typed, then once joined.
-    jam_paste: str = ""
-    joined: str = ""
-    jam_term: str = ""
-    theirs: JamState = JamState {}
-    added: Set<str> = Set.new()
-    jam_note: str = ""
+    /// The server that introduces apps to each other, and a friend's code as typed.
+    jam_server: str = ""
+    jam_typed: str = ""
+    /// The jam's tab has been told of a jam, and has to hear of its end too.
+    linked: bool = false
     outputs: Vec<Output> = []
     output_problem: str = ""
     /// What to say about updates, and whether there is one to install or restart into.
@@ -307,7 +322,10 @@ pub fn command(s: State, msg: Msg) -> str {
         .Repeat => "\"repeat\"",
         .Save => "\"save\"",
         .Share => "\"share\"",
-        .Tick | .SignIn { .. } | .SignOut | .ClientId { .. } | .Query { .. } | .Band { .. } | .Release | .Drag | .Carry { .. } | .Flush | .Scrub { .. } | .JamPaste { .. } | .Join | .Leave | .JamTerm { .. } | .JamSearch | .JamAdd { .. } | .CopyLink | .PickOutput { .. } | .CheckUpdate | .Update | .Restart | .Preset { .. } | .Find | .Jam | .Frame => "\"state\"",
+        .Tick | .SignIn { .. } | .SignOut | .ClientId { .. } | .Query { .. } | .Band { .. } | .Release | .Drag | .Carry { .. } | .Flush | .Scrub { .. } | .JamTyped { .. } | .CopyCode | .CopyLink | .Sync | .PickOutput { .. } | .CheckUpdate | .Update | .Restart | .Preset { .. } | .Find | .Frame => "\"state\"",
+        .Jam => if s.page.jam.hosting { "\"jamStop\"" } else { "\"jamStart\",${std.json.encode("${s.jam_code}|${s.jam_server}")}" },
+        .Join => "\"jamJoin\",${std.json.encode("${s.jam_typed.replace("|", "")}|${s.jam_server}")}",
+        .Leave => "\"jamStop\"",
         .Blend => "\"blend\"",
         .Autoplay => "\"autoplay\"",
         .Volume { percent } => "\"volume\",$percent",
@@ -320,13 +338,16 @@ pub struct Sites {
     apple: str
     spotify: str
     art_js: str
+    jam_js: str
+    /// The address of link.html.
+    link: str
     apple_js: str
     spotify_js: str
 }
 
 fn Sites.script(sites: Sites, provider: Provider) -> str {
     let service = if provider == .Spotify { sites.spotify_js.clone() } else { sites.apple_js.clone() }
-    "${sites.art_js};$service"
+    "${sites.art_js};${sites.jam_js};$service"
 }
 
 /// Sends `msg` to the page and takes its snapshot.
@@ -351,6 +372,8 @@ pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
         return
     }
     if msg is .SignOut {
+        end_link(mut chrome)
+        s.linked = false
         try {
             let _ = evaluate(mut chrome, "", "localStorage.clear(), \"\"")?
             forget(mut chrome)?
@@ -391,15 +414,15 @@ pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
         s.eq = gains
         return
     }
-    if msg is .JamPaste { text } {
-        s.jam_paste = text.clone()
+    if msg is .JamTyped { text } {
+        s.jam_typed = text.clone()
         return
     }
-    if msg is .JamTerm { text } {
-        s.jam_term = text.clone()
+    if msg is .CopyCode | .CopyLink { return }
+    if msg is .Sync {
+        sync(mut s, mut chrome, sites)
         return
     }
-    if msg is .Join | .Leave | .JamSearch | .JamAdd { .. } | .CopyLink { return }
     if msg is .PickOutput { .. } | .CheckUpdate | .Update | .Restart { return }
     if msg is .Scrub { second } {
         s.scrub = .Some(second)
@@ -485,6 +508,32 @@ pub fn update(mut s: State, mut chrome: Chrome, sites: Sites, msg: Msg) {
     }
 }
 
+/// Takes what the player has to say to the others in the jam, and brings back what
+/// they said. Either page may be reloading; the next turn is a moment away.
+fn sync(mut s: State, mut chrome: Chrome, sites: Sites) {
+    if s.provider == .Nobody { return }
+    try {
+        let out = evaluate(mut chrome, "", "window.__btJamGive ? window.__btJamGive() : \"\"")?
+        if out.is_empty() { return }
+        let back = ask_link(mut chrome, sites.link, out)?
+        let _ = evaluate(mut chrome, "", "window.__btJamTake(${std.json.encode(back)})")?
+        s.linked = s.page.jam.on()
+    } catch {
+        Down { .. } => (),
+    }
+}
+
+/// `file://` and the path to `name`, for a folder of any name.
+fn file_url(folder: str, name: str) -> str {
+    let url = "file://"
+    for part in folder.split("/") {
+        if part.is_empty() { continue }
+        url.push("/")
+        std.enc.push_percent(mut url, part, .Component)
+    }
+    "$url$name"
+}
+
 /// Moves newly arrived art into the window's textures.
 fn upload(mut s: State, mut window: ui.Window) needs { ui.WindowHost } {
     for i in 0..s.page.images.len() {
@@ -554,49 +603,6 @@ fn outputs(mut s: State, msg: Msg, step: u64) needs { std.sys.Process } {
     }
 }
 
-/// Everything about being in a friend's jam.
-fn visit(mut s: State, mut guest: Guest, msg: Msg) needs { std.sys.Net } {
-    if msg is .Leave {
-        s.joined = ""
-        s.theirs = JamState {}
-        s.added = Set.new()
-        s.jam_note = ""
-        return
-    }
-    let command = ""
-    let argument = ""
-    let link = if msg is .Join { s.jam_paste.clone() } else { s.joined.clone() }
-    match msg {
-        .Join => command = "state",
-        .JamSearch => {
-            command = "search"
-            argument = s.jam_term.clone()
-        }
-        .JamAdd { id } => {
-            command = "add"
-            argument = id.clone()
-            let _ = s.added.insert(id.clone())
-        }
-        // Between requests, look in now and then.
-        .Tick => if !s.joined.is_empty() && guest_idle(guest) { command = "state" },
-        _ => return,
-    }
-    try {
-        if !command.is_empty() { guest_ask(mut guest, link, command, argument)? }
-        let body = guest_read(mut guest)?
-        if !body.is_empty() {
-            s.theirs = std.json.decode<JamState>(body)?
-            s.jam_note = ""
-        }
-        if msg is .Join {
-            s.joined = link.clone()
-            s.jam_note = "Joining"
-        }
-    } catch {
-        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => s.jam_note = "Can't reach that jam. Check the link and the Wi-Fi.",
-    }
-}
-
 /// Puts `text` on the desktop's clipboard. Chrome cannot: it has its own screen.
 fn copy(text: str) needs { std.sys.Process } {
     let cmd = std.sys.command("sh")
@@ -621,6 +627,8 @@ pub fn main() -> u8 {
                 apple: setting("BLOODTUNE_APPLE_URL", "https://music.apple.com/")
                 spotify: setting("BLOODTUNE_SPOTIFY_URL", "https://open.spotify.com/")
                 art_js: std.sys.Fs.read_text("art.js")?
+                jam_js: std.sys.Fs.read_text("jam.js")?
+                link: file_url(setting("PWD", "/"), LINK_PAGE)
                 apple_js: std.sys.Fs.read_text("apple.js")?
                 spotify_js: std.sys.Fs.read_text("spotify.js")?
             }
@@ -660,7 +668,6 @@ pub fn main() -> u8 {
             }
         }
         let jam = Jam {}
-        let guest = Guest {}
         let updater = Updater {}
         // Looked for at start, then about once an hour.
         let since_check: u64 = 0
@@ -671,33 +678,25 @@ pub fn main() -> u8 {
         try { update_start(mut updater, "check")? } catch { std.sys.IoError { .. } => () }
         let runner = ui.app.Runner.open<ui.app.Main, Msg>()
         defer runner.close()
-        let state = State { provider: account.provider, client: account.client.clone(), eq: gains, eq_problem: eq_problem.clone() }
+        let jam_code = random_code(6) catch { _ => "" }
+        let jam_server = setting("BLOODTUNE_JAM_URL", "wss://0.peerjs.com/peerjs")
+        let state = State { jam_code: jam_code.clone(), jam_server: jam_server.clone(), provider: account.provider, client: account.client.clone(), eq: gains, eq_problem: eq_problem.clone() }
         if account.provider == .Apple { state.going = sites.apple.clone() }
         if account.provider == .Spotify { state.going = sites.spotify.clone() }
         let spec = ui.app.WindowSpec { kind: ui.app.WindowSpec.standard(390.0, 670.0).kind, capacity: 4096 }
         while runner.next(mut state, |now, mut sh| {
             sh.window_with(ui.app.MAIN, "Bloodtune", spec)
             sh.every("page", std.time.millis(500), .Tick)
+            if now.page.jam.on() || now.linked { sh.every("jam", std.time.millis(200), .Sync) }
             // Only a playing song moves, so an idle window stays idle.
             if now.page.playing { sh.every("frame", std.time.millis(33), .Frame) }
         }, |_, s, mut v| draw(s, mut v), |mut s, move msg, mut cmds| {
-            if msg is .Jam {
-                if s.jam_link.is_empty() {
-                    try { start(mut jam)? } catch {
-                        std.sys.IoError { .. } | std.os.Errno { .. } => s.problem = "could not start the jam on port 8787",
-                    }
-                } else {
-                    stop(mut jam)
-                }
-                s.jam_link = jam.link.clone()
-                if !s.jam_link.is_empty() { std.sys.Stdio.eprintln("bloodtune: jam link ${s.jam_link}") }
-                return
-            }
             if msg is .Drag {
                 let _ = Desktop.move_window()
                 return
             }
             if msg is .CopyLink { copy(s.jam_link) }
+            if msg is .CopyCode { copy(s.jam_code) }
             if msg is .Tick {
                 since_check += 1
                 if since_check >= 7200 && s.update == .Nothing {
@@ -735,16 +734,21 @@ pub fn main() -> u8 {
                     }
                 }
             }
-            visit(mut s, mut guest, msg)
             if msg is .Tick && s.provider != .Nobody {
                 serve(mut jam, guest_page, mut chrome, "", sites.script(s.provider))
             }
-            if msg is .SignOut {
+            let before = s.provider
+            update(mut s, mut chrome, sites, msg)
+            // Phones come and go with the jam. If their door can't open, because
+            // the port is taken, the code still works.
+            if msg is .Jam && s.page.jam.hosting {
+                start(mut jam) catch { std.sys.IoError { .. } | std.os.Errno { .. } => () }
+                s.jam_link = jam.link.clone()
+            }
+            if !s.page.jam.hosting && !s.jam_link.is_empty() {
                 stop(mut jam)
                 s.jam_link = ""
             }
-            let before = s.provider
-            update(mut s, mut chrome, sites, msg)
             // Looked at only while the equalizer is on screen.
             if msg is .Tick && s.screen == .Equalizer && s.eq_problem.is_empty() {
                 s.eq_status = eq_check()
@@ -804,7 +808,6 @@ pub fn main() -> u8 {
         }
         close(move chrome)
         shut(move jam)
-        guest_shut(move guest)
         update_shut(move updater)
         eq_shut(move equalizer)
         0
@@ -835,6 +838,20 @@ test "picks the Apple Music tab" {
     let reply = "{\"result\":{\"targetInfos\":[{\"targetId\":\"A\",\"type\":\"page\",\"url\":\"about:blank\"},{\"targetId\":\"B\",\"type\":\"page\",\"url\":\"https://music.apple.com/us/new\"}]},\"id\":1}"
     assert find_target(reply, "music.apple.com")? == "B"
     assert reply_id(reply) == 1
+}
+
+test "the jam's own tab is never taken for the player's" {
+    let reply = "{\"result\":{\"targetInfos\":[{\"targetId\":\"A\",\"type\":\"page\",\"url\":\"file:///home/me/BloodTune/link.html\"},{\"targetId\":\"B\",\"type\":\"page\",\"url\":\"about:blank\"}]},\"id\":1}"
+    assert find_target(reply, "")? == "B"
+    assert file_url("/home/me/My Music", LINK_PAGE) == "file:///home/me/My%20Music/link.html"
+}
+
+test "the jam switch starts and ends one, and a typed code stays a code" {
+    let s = State { jam_code: "abc234", jam_server: "wss://x", jam_typed: "A|b\"" }
+    assert command(s, .Jam) == "\"jamStart\",\"abc234|wss://x\""
+    assert command(s, .Join) == "\"jamJoin\",\"Ab\\\"|wss://x\""
+    s.page.jam.hosting = true
+    assert command(s, .Jam) == "\"jamStop\""
 }
 
 test "no button has lost its command in a service's script" {

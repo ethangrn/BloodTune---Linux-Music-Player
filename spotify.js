@@ -351,11 +351,71 @@
     id: s.id, title: s.title, artist: s.artist, art: i < 150 ? wantArt(s.art, 96) : "", seconds: s.seconds,
   })
 
+  const { makeJam, makeFollower, sameSong } = window.__btJam
+  const playhead = () => {
+    const p = state.player
+    return p ? (p.progress_ms + (p.is_playing ? Date.now() - p.read : 0)) / 1000 : 0
+  }
+  const findSong = async (wanted) => {
+    if (wanted.service === "spotify") return { ...wanted }
+    return sameSong(await find(wanted.title + " " + wanted.artist, 10), wanted)
+  }
+  // Acts, then looks again soon: Spotify is only asked every two seconds.
+  const act = async (work) => {
+    await work()
+    state.seen = Date.now() - 1500
+  }
+  let away = null
+  const follower = makeFollower({
+    at: playhead,
+    playing: () => !!state.player?.is_playing,
+    // Its answers lag, so a song just started is taken as playing.
+    loaded: () => !!away && (Date.now() - away.since < 5000 || state.player?.item?.id === away.song || state.player?.item?.linked_from?.id === away.song),
+    load: async (now) => {
+      away ||= { at: queue.at() }
+      Object.assign(away, { song: "", since: 0 })
+      const song = await findSong(now)
+      if (!away) return
+      if (!song) throw new Error("Couldn't find " + now.title + " here")
+      queue.fresh(-1)
+      if (!now.playing) return Object.assign(away, { song: song.id, since: Infinity })
+      await start([song.id], 0, Math.floor(now.position * 1000))
+      if (!away) return
+      Object.assign(away, { song: song.id, since: Date.now() })
+      state.player = { ...state.player, item: null, is_playing: true, progress_ms: now.position * 1000, read: Date.now() }
+      state.seen = Date.now() - 1000
+    },
+    play: () => act(() => (away.since === Infinity
+      ? start([away.song], 0).then(() => { away.since = Date.now() })
+      : api("PUT", "/me/player/play", {}))),
+    pause: () => act(() => api("PUT", "/me/player/pause")),
+    seek: (second) => act(() => api("PUT", "/me/player/seek", { position_ms: Math.max(0, Math.floor(second * 1000)) })),
+    failed: (why) => { state.error = why },
+  }, 1.2)
+  const party = makeJam({
+    service: "spotify", state, queue, commands, find: findSong,
+    now: () => {
+      const p = state.player, item = p?.item
+      return {
+        id: item?.id || "", catalog: item?.id || "", title: item?.name || "", artist: item?.artists.map((a) => a.name).join(", ") || "",
+        art: picture(item, 640), playing: !!p?.is_playing, position: playhead(), duration: (item?.duration_ms || 0) / 1000,
+        shuffle, repeat: { off: 0, track: 1, context: 2 }[p?.repeat_state] || 0,
+      }
+    },
+    follow: follower.follow,
+    unfollow: () => {
+      follower.forget()
+      if (away) queue.fresh(Math.max(0, away.at))
+      away = null
+      return api("PUT", "/me/player/pause").catch(() => {})
+    },
+  })
+
   window.__bloodtune = (command, argument) => {
     const signedIn = !!stored().refresh
     if (command === "connect") connect(argument).catch((e) => { state.error = e.message })
     else if (command === "code") finish(argument)
-    else if (signedIn && commands[command]) commands[command](argument)
+    else if (signedIn && !party.route(command, argument) && commands[command]) commands[command](argument)
     if (signedIn) poll()
     if (signedIn && !state.loaded && !state.busy) {
       state.loaded = true
@@ -366,7 +426,7 @@
     const moved = p?.is_playing ? Date.now() - p.read : 0
     const cover = picture(item, 640)
     if (item) lead(item.duration_ms - (p.progress_ms || 0) - moved)
-    return JSON.stringify({
+    return JSON.stringify(party.dress({
       ready: true,
       signed_in: signedIn,
       playing: !!p?.is_playing,
@@ -412,7 +472,7 @@
       jam_added: jam.added,
       lyrics: [],
       lyrics_note: "Spotify doesn't share lyrics with apps",
-    })
+    }, wantArt, wantBackdrop, row))
   }
 
   // Guests of a jam have their own search results, and may only add from them.
